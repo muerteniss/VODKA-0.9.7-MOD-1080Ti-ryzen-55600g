@@ -1,5 +1,14 @@
 # PascalVODKA
 
+## Custom Mod Highlights (GTX 1080 Ti & Ryzen 5 5600G)
+
+This build combines the **PascalVODKA v0.9.7** runtime and live `F10` lighting presets with the full **v0.9.0** lighting/AO pipeline and hardware-specific streaming optimizations:
+
+* **Full v0.9.0 Lighting & AO Unlocked:** Restores the original v0.9.0 emissive curves (`code.rs`) and ignores the `LARP_SKIP_PIPELINES` indirect-lighting block (`pipeline.rs`) so night scenes, headlights, and ambient occlusion retain full depth while keeping live `F10` preset switching (`day / indoor` and `night / contrast`).
+* **Expanded VRAM Texture Retention (`mips.rs`):** Increases `kept_limit` from `512 MB` to **`1,280 MB`** (`(target / 6).clamp(512 << 20, 1280 << 20)`) to take advantage of the **11 GB VRAM** on the **GTX 1080 Ti** and prevent texture reload stutters when driving fast.
+* **4-Thread In-World Pipeline Workers (`make.rs`):** Raises `in_world_worker_cap` from `2` to **`4` threads** (`(logical / 3).clamp(2, 4)`) tuned for the **Ryzen 5 5600G (6C/12T)** so shader compilation runs faster without starving the main game thread.
+* **Tuned `ambient-live.txt` Included:** Preconfigured with `preset_day=6,0.9` and `preset_night=1.8,0.02` for clean window reflections and deep night contrast without ghosting.
+
 **VODKA for NVIDIA GTX 10 (Pascal) cards.** An unofficial fork of [VODKA](https://github.com/skuza-oss/vodka) that carries the GTX 10 support of [pascal-gtx10](https://github.com/cicicitroen/pascal-gtx10): mesh-shader emulation on cards that have no mesh shaders, a live-tunable indirect-light stand-in, clean ray misses, frame generation on any card, and the pack's Pascal-specific fixes.
 
 VODKA (by **skuza**) is a high-performance standalone Windows x64 fork of `larp`, an Xbox Series compatibility layer. It runs the title from a copy you supply and focuses on pushing rendered frame rates, VRAM stability, and effortless PC setup. This fork keeps VODKA's CPU-side work and adds what a GTX 10 card needs to render the title at all. It was built and measured on a **GTX 1080 Ti**.
