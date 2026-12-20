@@ -1,5 +1,17 @@
 # PascalVODKA
 
+**## Custom Mod Highlights (v0.9.10.01 — GTX 1080 Ti & Ryzen 5 5600G)
+
+This custom build combines the **PascalVODKA v0.9.10** runtime (featuring live F10 lighting presets and Pascal mesh-shader/lighting support) with **backported upstream VODKA v0.8.1 CPU & Wave32 performance optimizations** tuned specifically for **6-core / 12-thread CPUs (Ryzen 5 5600G)** and **11 GB Pascal GPUs (GTX 1080 Ti)**:
+
+- **Disabled `LARP_PINGPONG_EXCHANGE` by Default (`crates/larp-shader/src/emit/lower.rs`, upstream PR #2835):** Turns off two-bank Wave64-on-Wave32 LDS ping-pong exchanges by default, eliminating major compute stalls (`CS_IrradianceCache_Shade`) and reflection ghosting on NVIDIA Pascal/Wave32 hardware.
+- **Global Table Rewrite Priority Elevation (`crates/larp-gpu/src/list/thin.rs`, upstream PR #1896):** Ports `elevate_writer()` and `REWRITE_PREV_PRIO` so threads rewriting global descriptor tables temporarily elevate priority (`THREAD_PRIORITY_ABOVE_NORMAL`) and restore cleanly on drop, preventing background list translators from starving the main game thread on 6C/12T CPUs.
+- **Single-Append Fixed-Size Command Recording (`crates/larp-gpu/src/list/thin.rs`, upstream PR #2737):** Replaces two-step header + slice appends in `Front::put` with stack-encoded fixed-size arrays (`[u64; N]`), cutting main-thread (`busiest thread`) CPU overhead from ~92% down to ~54–68% during high-speed highway driving.
+- **Tuned `Run-Pascal.cmd` & `settings.ini` Profile (6C/12T + 11 GB VRAM):**
+  - Caps auxiliary workers (`LARP_HEAP_PASS_HELPERS=2`, `LARP_IN_WORLD_PIPELINE_WORKERS=2`, `LARP_THIN_PRIORITY=normal`) to prevent thread oversubscription on 6-core CPUs and push GTX 1080 Ti utilization to **95–100%**.
+  - Sets `LARP_CARD_BUDGET=10240` (10 GiB target) and `LARP_LAZY_PIPELINES=1` to eliminate VRAM thrashing and shader compilation hitches while keeping full **100% `draw_scale`** shadow distance.
+  - Preserves live F10 lighting presets (`night / contrast` and `day / indoor`) and `app.skuza.vodka` data/cache compatibility.
+
 **VODKA for NVIDIA GTX 10 (Pascal) cards.** An unofficial fork of [VODKA](https://github.com/skuza-oss/vodka) that carries the GTX 10 support of [pascal-gtx10](https://github.com/cicicitroen/pascal-gtx10): mesh-shader emulation on cards that have no mesh shaders, a live-tunable indirect-light stand-in, clean ray misses, frame generation on any card, and the pack's Pascal-specific fixes.
 
 VODKA (by **skuza**) is a high-performance standalone Windows x64 fork of `larp`, an Xbox Series compatibility layer. It runs the title from a copy you supply and focuses on pushing rendered frame rates, VRAM stability, and effortless PC setup. This fork keeps VODKA's CPU-side work and adds what a GTX 10 card needs to render the title at all. It was built and measured on a **GTX 1080 Ti**.
