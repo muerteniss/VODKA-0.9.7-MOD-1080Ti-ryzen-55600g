@@ -1,6 +1,7 @@
 @echo off
 setlocal
 rem Generate AVX1-translated title images (victory-ivb-*.dll) from your own game copy.
+rem Targets Sandy Bridge (AVX1 + SSE4.2, F16C lowered) and also runs on Ivy Bridge.
 rem Run this once on any PC (or on the legacy PC itself) before launching with vodka-avx1.exe.
 if "%~1"=="" (
   echo Usage: make-ivb-images.cmd "path\to\game folder" ["path\to\cache\images"]

@@ -1,5 +1,5 @@
 """
-Static AOT PE32+ Recompiler for GTA VI (Scarlett -> Native Intel Ivy Bridge).
+Static AOT PE32+ Recompiler for GTA VI (Scarlett -> Native Intel Sandy Bridge / Ivy Bridge).
 Uses 12-core two-pass parallel compilation:
   Pass 1 (12 cores): Full CFG + jump-table-safe decode of .pdata & leaf-function gaps,
                      computes all in-place rewrites and exact 16B-aligned trampoline sizes.
@@ -799,7 +799,7 @@ def recompile_one_pe(orig_path: Path, cache_images_dir: Path, prepared_dir: Path
 
 
 def main():
-    ap = argparse.ArgumentParser(description='Generate AVX1 (Ivy Bridge) translated title images for PascalVODKA legacy CPU mode.')
+    ap = argparse.ArgumentParser(description='Generate AVX1 (Sandy Bridge / Ivy Bridge) translated title images for PascalVODKA legacy CPU mode.')
     ap.add_argument('--game-dir', default=os.environ.get('GTA6_GAME_DIR', ''),
                     help='folder containing game_scarlett_master.exe and the Xbox title DLLs')
     ap.add_argument('--out-dir', default=os.environ.get('VODKA_IVB_OUT_DIR', ''),

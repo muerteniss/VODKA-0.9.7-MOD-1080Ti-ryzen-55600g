@@ -1450,8 +1450,18 @@ fn neutral_cell() -> &'static AtomicU32 {
     })
 }
 
+fn neutral_for_preset(preset: u8, level: Option<f32>) -> Option<f32> {
+    // An explicit F10 preset (1 Day / indoor, 2 Night / contrast) must change
+    // the lighting through its ambient/night pair. The neutral fill replaces
+    // the diffuse resolve early and ignores that pair, so it would hide the
+    // preset; only the file preset (0, ambient-live.txt) uses the neutral
+    // fill. The file's values stay underneath for when preset 0 is selected.
+    if preset == 0 { level } else { None }
+}
+
 pub(crate) fn neutral_level() -> Option<f32> {
-    Some(f32::from_bits(neutral_cell().load(AtomicOrdering::Relaxed))).filter(|v| *v > 0.0)
+    let level = Some(f32::from_bits(neutral_cell().load(AtomicOrdering::Relaxed))).filter(|v| *v > 0.0);
+    neutral_for_preset(PRESET.load(AtomicOrdering::Relaxed), level)
 }
 
 /// `neutral=<level>` of `LARP_AMBIENT_LIVE` (0: off).
@@ -1472,8 +1482,35 @@ fn neutral_image(role: Role, desc: &D3D12_RESOURCE_DESC) -> bool {
 
 /// A default UAV uses mip zero; explicit views must name a 2D R32_UINT
 /// mip-zero colour plane so full-resource dispatch bounds are valid.
+/// The host's view words are `D3D12_UNORDERED_ACCESS_VIEW_DESC`: word 0 the
+/// format (0: the resource's own), word 1 the dimension (4: Texture2D), word
+/// 2 the mip slice, word 3 the plane slice. Words 4 and 5 are unused tail /
+/// padding and can hold stack garbage from the title, so they must not be
+/// tested; the 1-mip light texture has mip 0 and plane 0. `neutral_image`
+/// checks the resource itself.
 pub(crate) fn neutral_uav(words: Option<&[u32; 10]>) -> bool {
-    words.is_none_or(|d| crate::resource::pc_format(d[0]) == 42 && d[1] == 4 && d[4] == 0 && d[5] == 0)
+    words.is_none_or(|d| {
+        matches!(crate::resource::pc_format(d[0]), 0 | 42) && d[1] == 4 && d[2] == 0 && d[3] == 0
+    })
+}
+
+/// Whether the diffuse resolve's light-image view can be replaced by the
+/// neutral fill. The title creates texture UAVs both as ordinary descriptors
+/// (`View::Unordered`) and as placed UAVs (`View::Placed(true, ..)`); both
+/// carry the same first ten view-description words. Accepting only the first
+/// kind silently skipped `LARP_PROBE_NEUTRAL`/`neutral=2` on the title's
+/// resolve and left it on the estimate raise (colored probe residue at night,
+/// #120).
+pub(crate) fn neutral_view(view: &crate::descriptor::View) -> bool {
+    match view {
+        crate::descriptor::View::Unordered(_, _, words) => neutral_uav(words.as_ref()),
+        crate::descriptor::View::Placed(true, _, desc) => {
+            let mut words = [0u32; 10];
+            words.copy_from_slice(&desc[..10]);
+            neutral_uav(Some(&words))
+        }
+        _ => false,
+    }
 }
 
 const NEUTRAL_SOURCE: &str = r#"
@@ -2170,6 +2207,29 @@ mod tests {
 
     /// The root constants the passes are given fill the cbuffer exactly.
     #[test]
+    fn neutral_accepts_placed_and_ordinary_r32uint_texture2d_uavs() {
+        use crate::descriptor::View;
+        let mut words = [0u32; 16];
+        words[0] = 42; // DXGI_FORMAT_R32_UINT
+        words[1] = 4; // D3D12_UAV_DIMENSION_TEXTURE2D
+        assert!(neutral_view(&View::Placed(true, [0; 14], words)));
+        // Ordinary views may carry stack garbage in the unused tail words.
+        assert!(neutral_view(&View::Unordered(7, 0, Some([42, 4, 0, 0, 0xdead_beef, 0x1234_5678, 0, 0, 0, 0]))));
+        assert!(neutral_view(&View::Unordered(7, 0, Some([0, 4, 0, 0, 0, 0, 0, 0, 0, 0]))));
+        assert!(neutral_view(&View::Unordered(7, 0, None)));
+        // A non-zero mip/plane slice or the wrong format/dimension is refused.
+        assert!(!neutral_view(&View::Unordered(7, 0, Some([42, 4, 1, 0, 0, 0, 0, 0, 0, 0]))));
+        assert!(!neutral_view(&View::Unordered(7, 0, Some([42, 4, 0, 1, 0, 0, 0, 0, 0, 0]))));
+        words[0] = 28;
+        assert!(!neutral_view(&View::Placed(true, [0; 14], words)));
+        words[0] = 42;
+        words[1] = 5;
+        assert!(!neutral_view(&View::Placed(true, [0; 14], words)));
+        // Shader views and buffers are not UAV writes of the light image.
+        assert!(!neutral_view(&View::Shader(7, Some([42, 4, 0, 0, 0, 0, 0, 0, 0, 0]))));
+    }
+
+    #[test]
     fn root_constants_match_the_shader() {
         assert!(SOURCE.contains(&format!("num32BitConstants={WORDS}")));
         assert_eq!((SCENE, PROBE_SLOT), (WORDS - 2, WORDS - 1));
@@ -2192,6 +2252,17 @@ mod tests {
         assert_eq!(scene_bounded(2.0, 1.0, f32::NAN), 0.0);
         assert_eq!(scene_bounded(2.0, 1.0, f32::INFINITY), 0.0);
         assert_eq!(scene_bounded(2.0, 1.0, -1.0), 0.0);
+    }
+
+    #[test]
+    fn neutral_fill_is_left_to_the_file_preset() {
+        // File preset (0): the file's neutral level applies. Explicit F10
+        // presets (Day / indoor, Night / contrast) bypass the neutral fill so
+        // their ambient/night pair is visible instead of being overwritten.
+        assert_eq!(neutral_for_preset(0, Some(2.0)), Some(2.0));
+        assert_eq!(neutral_for_preset(1, Some(2.0)), None);
+        assert_eq!(neutral_for_preset(2, Some(2.0)), None);
+        assert_eq!(neutral_for_preset(0, None), None);
     }
 
     /// Any share above 0, however small, switches the stand-in on; 0 and

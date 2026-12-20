@@ -1,3 +1,95 @@
+## 0.9.14 - fix: F10 lighting presets work with the neutral fill active
+
+- **F10 lighting presets were ignored while the `neutral=` fill was active (issues #125, regression from 0.9.12's neutral resolve fix).** The neutral fill replaces the diffuse resolve early in `draw.rs` and only reads `neutral=` plus `scene=`, so choosing **Night / contrast** or **Day / indoor** in F10 changed the ambient/night pair underneath but never reached the resolve. `ambient::neutral_level()` now yields no neutral pass when an explicit preset is selected (1 or 2); the presets use the normal ambient estimate/night-floor path and visibly change lighting. Selecting **file** (or leaving the default) keeps the validated neutral fill from `ambient-live.txt`, and the file values remain intact when switching back.
+- This also covers installs whose `ambient-live.txt` predates `scene=`: replace it with the shipped 0.9.14 `ambient-live.txt` (`scene=6`) to restore the scene-bounded neutral fill instead of the absolute `neutral=2` fill.
+- Tests: `cargo test -p larp-gpu --lib ambient::tests` 8 passed; new unit test `neutral_fill_is_left_to_the_file_preset`.
+
+## 0.9.13 - Sandy Bridge support (F16C lowering), FasterMP/SixM multiplayer notes, mod hotkey reservation
+
+- **Sandy Bridge CPUs (i5-2500K/i7-2600K) are now supported by the legacy AVX1 path.** The title executes
+  3,329 F16C half-float conversion instructions (`VCVTPH2PS` / `VCVTPS2PH`: 128-bit and 256-bit, register
+  and memory forms, rounding modes 0-3). `tools/ivb/ivb_lower.py` now lowers all of them to AVX1/SSE4.x
+  vector sequences (exact normal/subnormal/overflow/NaN/Inf behavior, 4 saved YMM temporaries from the
+  existing 128-byte TEB scratch, no stack use). `scripts/build-release.ps1` builds `vodka-avx1.exe` with
+  `-C target-cpu=sandybridge` (no F16C/RDRAND); the existing launcher CPU check already auto-selects it
+  when x86-64-v3 features are missing. The generated `victory-ivb-*.dll` images lower F16C too and still
+  run on Ivy Bridge. Verified bit-for-bit against native F16C on the development host, audited for zero
+  remaining F16C/unsupported instructions, regenerated from game build 1.0.2.1, and loaded in a live
+  GTX 1080 Ti run; a real Sandy Bridge hardware report is still invited.
+- **Multiplayer: FasterMP (formerly SixM)** is documented in `docs/mods-and-multiplayer.md` and the README:
+  it works with VODKA's native `.dll` mod loader by placing both `sixm.dll` and `sixm_host.dll` in `mods\`
+  (or installing through its official launcher), F8 server browser / F9 console, protocol/build matching,
+  and troubleshooting via `sixm-host.log`.
+- **Hotkey reservation for mods:** `LARP_RESERVE_F7=1`, `LARP_RESERVE_F8=1` and `LARP_RESERVE_F9=1` make
+  the runtime pass those keys through instead of using them for first-person view (F7), vehicle camera
+  auto-center (F8) or the performance overlay (F9, previously also removed from the input the title/mods
+  saw). Set F8/F9 (and optionally F7) when using FasterMP; `LARP_RESERVE_F5=1` remains for the Kerosene
+  trainer. The new doc also lists the built-in QoL/performance features, mod-loader rules and wrapper
+  caveats.
+- Regenerated AOT images for 0.9.13: the game image `.ivb` section is 17.04 MiB; no untranslated instruction
+  sites remain.
+
+## 0.9.12 - fix: neutral fill applies to placed-UAV diffuse resolve views (night grain #120)
+
+- **The neutral fill (`neutral=2` / `LARP_PROBE_NEUTRAL`) never ran on the title's diffuse resolve.**
+  The light image's view is created as a placed UAV (`View::Placed(true, ..)`), while the guard in
+  `draw.rs` accepted only `View::Unordered`; every resolve fell through to the estimate `raise`
+  path (`ambient=6`), which reads the title's cached radiance and can accumulate colored probe
+  residue / grain at night around lamps and foliage (#120; reported on a GTX 1070 with the shipped
+  `scene=1` profile). `ambient=0` cleared it because it disabled the estimate; `hue=1.0` only
+  clamped its color spikes.
+- `ambient::neutral_view` now accepts both ordinary and placed texture-2D UAV descriptors (same
+  first ten descriptor words) and refuses other formats/dimensions; `draw.rs` uses it. The view
+  guard also tested the unused tail words 4 and 5 (stack garbage from the title) instead of the
+  mip/plane slices at words 2 and 3, which rejected ordinary UAV views too; it now checks the real
+  fields and allows format 0 (resource format). Unit test
+  `neutral_accepts_placed_and_ordinary_r32uint_texture2d_uavs` covers placed/ordinary views,
+  garbage tail words, non-zero mip/plane slices, and wrong formats. With the fix the
+  log reports `neutral fill bounded by the scene's light recorded (LARP_AMBIENT_SCENE)` and
+  `ambient diag` counts `bounded` instead of `raise`; the scene-relative neutral fill from 0.9.10
+  (#114) now actually replaces the diffuse probes, so the stand-in's estimate no longer feeds
+  colored residue into the night image.
+- **Shipped `scene=6` instead of `scene=1` (ambient-live.txt / ambient-live-defaut.txt).** With the
+  neutral pass finally running, the live GTX 1080 Ti check showed `scene=1` (fill = 1× scene mean)
+  made the night interior much too dark and blue compared with the previous `ambient=6` estimate;
+  `scene=6` (fill = `min(2, 6 × scene mean)`) matched the old brightness and stayed clean. The
+  fixed neutral path now handles the default profile; `neutral=0` keeps the old estimate path.
+
+## 0.9.11 - documentation refresh and upstream v0.8.x fixes
+
+- **Documentation refresh.** `README.md` now states the current release (0.9.11) and base (VODKA v0.7.5),
+  describes the legacy AVX1/Ivy Bridge runtime and `scene=1` lighting, gives clear GTX 10 frame-generator
+  recipes (MVFG, XeSS 3.0.2 FG, FSR FG) and the no-DLSS-on-GT10 rule, fixes the measured table (3x MVFG row
+  no longer says 4x; adds the live 0.9.10 FSR 0.5 + XeSS 2x + 30 cap result), cleans the requirements list
+  and notes `LARP_RESERVE_F5` hotkey behavior. `UPSTREAM.md` corrects the base to v0.7.5 (`926b76cb`),
+  documents the upstream/local tag-name collision, the five version-bump places, the commits ported here
+  and the v0.8.x / fork candidates evaluated for later. `ISSUES.md` is refreshed for 0.9.11, `AGENTS.md`
+  says five version places, and the `Run-Pascal.cmd` D3D12 comment now matches the bundled Agility SDK.
+- **Upstream `skuza-oss/vodka` v0.7.6–v0.8.1 fixes cherry-picked from `upstream/main`** (credits in
+  `UPSTREAM.md` and `CREDITS.md`):
+  - `0ed001f0` — flush pending barriers before recording indirect clamps.
+  - `6c9ab454` — XeSS frame generation: clear the observed multiplier when the status query fails
+    (adapted to this base's `xefg::SHOWN_EACH`).
+  - `e4cf5402` (#4160) — identify comparison samplers by filter reduction bits for mip bias; ordinary
+    filters with an unused `ComparisonFunc` keep their mip bias.
+  - `65c272da` (#4020) — repair incomplete streamed textures on a complete unshifted 2D read.
+  - `8824de09` — DirectStorage: retry failed zlib reads without the Windows file cache (uncached
+    `ReOpenFile` + aligned reads, buffered fallback).
+  - `3377e4e9`, `7971c019` — detile CPU-readable mip zero once per slice and read plain files directly
+    into held mip buffers (fewer copies and allocations on streaming).
+  - `aba9afc4` — inline `tablefill::will_write` and written fast-path checks.
+  - `b8671759` (#4270) — reuse shadow refresh scratch lists and hash shadow ranges without SipHash
+    (shadow/watch parts only).
+  - `8f400a64` (#4007) — preserve unused descriptor ranges across bundle refills, including exact-size
+    allocations.
+- **Not taken now: `9eaebdc8` (#4224) oversized trail/scattering dispatch split.** Ported and tested, then
+  reverted after the live GTX 1080 Ti check: at the same motel corridor (~5.1–5.3k draws) 0.9.11 ran
+  28.1–28.5 base fps (35.3 ms) where 0.9.10 held 29.5–30.0 base fps (33.3 ms), consistent with the new
+  trail-map split running a pass the old build left invalid; the extra ~2 ms costs the 60-shown floor.
+  Kept in `UPSTREAM.md` as a candidate for a performance-reviewed port.
+- Tests: `cargo test -p larp-gpu --lib` 1112 passed / 0 failed / 39 ignored; `cargo test -p larp-hle --lib
+  dstorage` 62 passed / 0 failed / 1 ignored.
+
 ## 0.9.10 - scene-relative neutral fill and night floor (fixes over-bright/flat nights)
 
 - **Ambient stand-in: bound the neutral fill and the `night` floor by the

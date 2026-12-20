@@ -1,5 +1,5 @@
 @echo off
-rem Run PascalVODKA with the AVX1 legacy runtime (Ivy Bridge-class CPUs without AVX2).
+rem Run PascalVODKA with the AVX1 legacy runtime (Sandy Bridge / Ivy Bridge CPUs without AVX2).
 rem Use this when the launcher is not used. On first use generate the translated title
 rem images from tools\ivb (see README: Legacy CPUs without AVX2):
 rem   tools\ivb\make-ivb-images.cmd "C:\path\to\game" "%~dp0cache\images"

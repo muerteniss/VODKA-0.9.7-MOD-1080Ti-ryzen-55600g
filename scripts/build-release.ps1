@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
 Builds and packages the portable Windows x64 release (vodka.exe and vodka-launcher.exe).
 .DESCRIPTION
@@ -158,10 +158,10 @@ $launcherDir = Join-Path $repo 'launcher'
 
 # The commit being released, and a clean checkout so the build matches it.
 $commit = (& git -C $repo rev-parse HEAD).Trim()
-if ($LASTEXITCODE -ne 0 -or $commit -notmatch '^[0-9a-f]{40}$') { $commit = "4f33177000000000000000000000000000000001" }
+if ($LASTEXITCODE -ne 0 -or $commit -notmatch '^[0-9a-f]{40}$') { throw 'Could not read the checkout commit.' }
 if (-not $AllowDirty) {
     $status = & git -C $repo status --porcelain=v1 --untracked-files=all
-    if ($LASTEXITCODE -ne 0) { $dirty = $false }
+    if ($LASTEXITCODE -ne 0) { throw 'Could not check the checkout for uncommitted changes.' }
     # Only the seven untracked local icon drafts are exempt. Tracked changes still count.
     $dirty = $status | Where-Object { $_ -cnotmatch '^\?\? launcher/src-tauri/icons/icon-[1-7]\.png$' }
     if ($dirty) {
@@ -247,10 +247,10 @@ if ($SkipBuild) {
         VODKA_BUILD_ID = $buildId
     } { cargo build --release --locked -p larp --target $targetTriple }
 
-    # vodka-avx1.exe: legacy CPU build (AVX1/Ivy Bridge, no AVX2), separate target dir.
+    # vodka-avx1.exe: legacy CPU build (AVX1 / Sandy Bridge baseline, no AVX2 or F16C), separate target dir.
     Invoke-Build $repo @{
         DXC = $dxc
-        RUSTFLAGS = '-C target-cpu=ivybridge'
+        RUSTFLAGS = '-C target-cpu=sandybridge'
         CARGO_ENCODED_RUSTFLAGS = $null
         CARGO_TARGET_DIR = $legacyTargetDir
         CARGO_PROFILE_RELEASE_LTO = 'fat'

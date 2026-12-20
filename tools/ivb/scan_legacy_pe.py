@@ -1,10 +1,10 @@
-"""Audit PE executables for instructions an Ivy Bridge (AVX1 + SSE4.2 + F16C) CPU lacks.
+"""Audit PE executables for instructions a Sandy Bridge (AVX1 + SSE4.2, no F16C) CPU lacks.
 
 Scans each x64 function listed in the exception directory (.pdata) and reports
-instruction forms outside the Ivy Bridge set used by ivb_lower.py. CRT helpers
+instruction forms outside the Sandy Bridge set used by ivb_lower.py. CRT helpers
 compiled with runtime CPUID dispatch (e.g. MSVC __isa_available guards) can show
-AVX2/FMA/LZCNT here; BMI2 (shlx/shrx/bzhi/pdep/pext) in ordinary code is fatal on
-Ivy Bridge and is counted separately.
+AVX2/FMA/F16C here; BMI2 (shlx/shrx/bzhi/pdep/pext) in ordinary code is fatal on
+Sandy Bridge and is counted separately.
 
 Usage: py -3.12 tools/ivb/scan_legacy_pe.py <pe> [<pe> ...]
 Exit code 0 when no BMI2 sites are found, 1 otherwise.

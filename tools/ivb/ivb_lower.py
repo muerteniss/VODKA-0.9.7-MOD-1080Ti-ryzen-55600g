@@ -1,7 +1,7 @@
 """
 Complete static AOT instruction lowerer: Xbox Series X|S (Zen 2: AVX2, FMA, BMI1, BMI2,
-ADX, LZCNT, MOVBE, SSE4A, CLZERO, MONITORX, MWAITX, CLWB, plus unmasked EVEX 128-bit
-VPMIN/MAX SQ/UQ) -> Native Intel Ivy Bridge-EP (Xeon E5-2696 v2: AVX1 + SSE4.2 + POPCNT + F16C).
+ADX, LZCNT, MOVBE, SSE4A, CLZERO, MONITORX, MWAITX, CLWB, F16C, plus unmasked EVEX 128-bit
+VPMIN/MAX SQ/UQ) -> Native Intel Sandy Bridge / Ivy Bridge (AVX1 + SSE4.2 + POPCNT, no F16C).
 
 Per-thread scratch layout in Windows x64 TEB (reserved via TlsAlloc slots 32..47 at startup):
   gs:[0x1580] (8B)  : GPR scratch 0 (typically RAX)
@@ -37,7 +37,7 @@ IVB_SUPPORTED = {
     'INTEL386', 'INTEL386_ONLY', 'INTEL386_A0_ONLY', 'INTEL486', 'INTEL486_A_ONLY',
     'SMM', 'UMOV', 'X64', 'CYRIX_FPU', 'FPU', 'FPU287', 'FPU287XL_ONLY',
     'FPU387', 'FPU387SL_ONLY', 'CMOV', 'MMX', 'FXSR', 'SSE', 'SSE2', 'SSE3',
-    'SSSE3', 'SSE4_1', 'SSE4_2', 'POPCNT', 'AES', 'PCLMULQDQ', 'AVX', 'F16C',
+    'SSSE3', 'SSE4_1', 'SSE4_2', 'POPCNT', 'AES', 'PCLMULQDQ', 'AVX',
     'RDRAND', 'FSGSBASE', 'RDTSCP', 'LAHF_SAHF', 'CX8', 'CMPXCHG16B', 'SYSCALL',
     'MSR', 'TSC', 'XSAVE', 'XSAVEOPT', 'SMEP', 'INVPCID', 'PAUSE', 'PREFETCHW',
     'CPUID', 'SEP', 'MULTIBYTENOP', 'NOP', 'CLFSH',
@@ -536,8 +536,493 @@ def lower_var_shift_128(c_shift_xmm: Code, c_blend: Code, is_qword: bool, dst_x:
     return out
 
 
+def _f16c_save_tmp(idx: int, slot: int) -> Instruction:
+    # F16C lowering needs 4 full-YMM temporaries; no GPR scratch is used, so
+    # the first 32 bytes of the 128-byte TEB scratch block can hold slot 0.
+    return Instruction.create_mem_reg(Code.VEX_VMOVUPS_YMMM256_YMM, gs_mem(slot * 0x20), YMM_REGS[idx])
+
+
+def _f16c_restore_tmp(idx: int, slot: int) -> Instruction:
+    return Instruction.create_reg_mem(Code.VEX_VMOVUPS_YMM_YMMM256, YMM_REGS[idx], gs_mem(slot * 0x20))
+
+
+def _f16c_rr(code, dst, src, imm=None):
+    if isinstance(src, MemoryOperand):
+        if imm is None:
+            return Instruction.create_reg_mem(code, dst, src)
+        return Instruction.create_reg_mem_u32(code, dst, src, imm)
+    if imm is None:
+        return Instruction.create_reg_reg(code, dst, src)
+    return Instruction.create_reg_reg_u32(code, dst, src, imm)
+
+
+def _emit_ps2ph4(out, x, w, imm: int) -> None:
+    """Vectorized VCVTPS2PH on 4 float lanes (128-bit XMM registers).
+    x is a read-only XMM register or an m128 memory operand; w is 4 saved working
+    XMM registers. Leaves packed 4x16-bit halfs in the low 64 bits of w[3]."""
+    w0, w1, w2, w3 = w
+    add = out.append
+    mode = (imm & 3) if (imm & 4) == 0 else 0
+    # abs / exponent
+    add(_f16c_rr(Code.VEX_VPSLLD_XMM_XMM_IMM8, w0, x, 1))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w0, w0, 1))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w2, w0, 23))
+    # normal mask Mnorm = exp in [113, 142] into w1
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPEQD_XMM_XMM_XMMM128, w0, w0, w0))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w0, w0, 25))   # 127
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPEQD_XMM_XMM_XMMM128, w3, w3, w3))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w3, w3, 28))   # 15
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPSUBD_XMM_XMM_XMMM128, w1, w0, w3)) # 112
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPADDD_XMM_XMM_XMMM128, w3, w0, w3)) # 142
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPEQD_XMM_XMM_XMMM128, w0, w0, w0))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w0, w0, 31))   # 1
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPADDD_XMM_XMM_XMMM128, w3, w3, w0)) # 143
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPGTD_XMM_XMM_XMMM128, w3, w3, w2)) # 143>E
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPGTD_XMM_XMM_XMMM128, w0, w2, w1)) # E>112
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPAND_XMM_XMM_XMMM128, w1, w3, w0))   # Mnorm
+    # normal factor bits ((264<<23) - (E<<23)) in w3
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPEQD_XMM_XMM_XMMM128, w0, w0, w0))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w0, w0, 31))   # 1
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w3, w0, 31))   # 0x80000000
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w0, w0, 26))   # 0x04000000
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPOR_XMM_XMM_XMMM128, w3, w3, w0))  # 0x84000000
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w0, w2, 23))   # E<<23
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPSUBD_XMM_XMM_XMMM128, w3, w3, w0)) # normal factor
+    # subnormal scale factor 2^24 (float bits 0x4B800000) in w2
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPEQD_XMM_XMM_XMMM128, w0, w0, w0))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w2, w0, 27))   # 31
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w0, w0, 31))   # 1
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w0, w0, 3))    # 8
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPSUBD_XMM_XMM_XMMM128, w2, w2, w0)) # 23
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w0, w0, 3))    # 1
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w0, w0, 7))    # 128
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPOR_XMM_XMM_XMMM128, w2, w2, w0))  # 151
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w2, w2, 23))   # 0x4B800000
+    # select factor
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPAND_XMM_XMM_XMMM128, w3, w3, w1))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPANDN_XMM_XMM_XMMM128, w2, w1, w2))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPOR_XMM_XMM_XMMM128, w3, w3, w2))
+    # scaled = |x| * factor in w0
+    add(_f16c_rr(Code.VEX_VPSLLD_XMM_XMM_IMM8, w0, x, 1))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w0, w0, 1))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VMULPS_XMM_XMM_XMMM128, w0, w0, w3))
+    # round scaled to integer q in w3
+    if mode == 0:
+        add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPEQD_XMM_XMM_XMMM128, w2, w2, w2))
+        add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w2, w2, 26)) # 63
+        add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w2, w2, 24)) # 0.5f
+        add(Instruction.create_reg_reg_reg(Code.VEX_VADDPS_XMM_XMM_XMMM128, w2, w0, w2))
+        add(Instruction.create_reg_reg(Code.VEX_VCVTTPS2DQ_XMM_XMMM128, w3, w2))
+        add(Instruction.create_reg_reg(Code.VEX_VCVTDQ2PS_XMM_XMMM128, w2, w3))
+        add(Instruction.create_reg_reg_reg(Code.VEX_VSUBPS_XMM_XMM_XMMM128, w2, w2, w0))
+        add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPEQD_XMM_XMM_XMMM128, w0, w0, w0))
+        add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w0, w0, 26))
+        add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w0, w0, 24))
+        add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPEQD_XMM_XMM_XMMM128, w2, w2, w0))
+        add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w0, w3, 31))
+        add(Instruction.create_reg_reg_u32(Code.VEX_VPSRAD_XMM_XMM_IMM8, w0, w0, 31))
+        add(Instruction.create_reg_reg_reg(Code.VEX_VPAND_XMM_XMM_XMMM128, w2, w2, w0))
+        add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w2, w2, 31))
+        add(Instruction.create_reg_reg_reg(Code.VEX_VPSUBD_XMM_XMM_XMMM128, w3, w3, w2))
+    elif mode == 3:
+        add(Instruction.create_reg_reg(Code.VEX_VCVTTPS2DQ_XMM_XMMM128, w3, w0))
+    else:
+        add(Instruction.create_reg_reg(Code.VEX_VCVTTPS2DQ_XMM_XMMM128, w3, w0))
+        add(Instruction.create_reg_reg(Code.VEX_VCVTDQ2PS_XMM_XMMM128, w2, w3))
+        add(Instruction.create_reg_reg_reg(Code.VEX_VSUBPS_XMM_XMM_XMMM128, w2, w0, w2))
+        add(Instruction.create_reg_reg_reg(Code.VEX_VPXOR_XMM_XMM_XMMM128, w0, w0, w0))
+        add(Instruction.create_reg_reg_reg_u32(Code.VEX_VCMPPS_XMM_XMM_XMMM128_IMM8, w0, w0, w2, 1))
+        add(_f16c_rr(Code.VEX_VPSRAD_XMM_XMM_IMM8, w2, x, 31))
+        if mode == 1:
+            add(Instruction.create_reg_reg_reg(Code.VEX_VPAND_XMM_XMM_XMMM128, w0, w0, w2))
+        else:
+            add(Instruction.create_reg_reg_reg(Code.VEX_VPANDN_XMM_XMM_XMMM128, w0, w2, w0))
+        add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w0, w0, 31))
+        add(Instruction.create_reg_reg_reg(Code.VEX_VPADDD_XMM_XMM_XMMM128, w3, w3, w0))
+    # normal half bits -> w0, then blend with subnormal q in w3 using Mnorm w1
+    add(_f16c_rr(Code.VEX_VPSLLD_XMM_XMM_IMM8, w0, x, 1))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w0, w0, 24))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w0, w0, 10))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPADDD_XMM_XMM_XMMM128, w0, w0, w3))
+    # subtract 0x1C000 and 0x400
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPEQD_XMM_XMM_XMMM128, w2, w2, w2))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w2, w2, 29))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w2, w2, 14))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPSUBD_XMM_XMM_XMMM128, w0, w0, w2))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPEQD_XMM_XMM_XMMM128, w2, w2, w2))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w2, w2, 31))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w2, w2, 10))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPSUBD_XMM_XMM_XMMM128, w0, w0, w2))
+    add(Instruction.create_reg_reg_reg_reg(Code.VEX_VPBLENDVB_XMM_XMM_XMMM128_XMM, w3, w3, w0, w1))
+    # overflow / special handling
+    add(_f16c_rr(Code.VEX_VPSLLD_XMM_XMM_IMM8, w0, x, 1))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w0, w0, 24))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPEQD_XMM_XMM_XMMM128, w2, w2, w2))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w1, w2, 25))   # 127
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w2, w1, 3))    # 15
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPADDD_XMM_XMM_XMMM128, w2, w1, w2)) # 142
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPGTD_XMM_XMM_XMMM128, w1, w0, w2)) # E>142
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPEQD_XMM_XMM_XMMM128, w2, w2, w2))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w2, w2, 24))   # 255
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPEQD_XMM_XMM_XMMM128, w2, w0, w2)) # E==255
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPANDN_XMM_XMM_XMMM128, w1, w2, w1)) # overflow mask
+    # overflow value in w0
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPEQD_XMM_XMM_XMMM128, w0, w0, w0))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w0, w0, 27))   # 31
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w0, w0, 10))   # 0x7C00
+    if mode == 3:
+        add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPEQD_XMM_XMM_XMMM128, w2, w2, w2))
+        add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w2, w2, 31))
+        add(Instruction.create_reg_reg_reg(Code.VEX_VPSUBD_XMM_XMM_XMMM128, w0, w0, w2))
+    elif mode == 1:
+        add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPEQD_XMM_XMM_XMMM128, w2, w2, w2))
+        add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w2, w2, 31))
+        add(Instruction.create_reg_reg_reg(Code.VEX_VPSUBD_XMM_XMM_XMMM128, w0, w0, w2))
+        add(_f16c_rr(Code.VEX_VPSRLD_XMM_XMM_IMM8, w2, x, 31))
+        add(Instruction.create_reg_reg_reg(Code.VEX_VPADDD_XMM_XMM_XMMM128, w0, w0, w2))
+    elif mode == 2:
+        add(_f16c_rr(Code.VEX_VPSRLD_XMM_XMM_IMM8, w2, x, 31))
+        add(Instruction.create_reg_reg_reg(Code.VEX_VPSUBD_XMM_XMM_XMMM128, w0, w0, w2))
+    add(Instruction.create_reg_reg_reg_reg(Code.VEX_VPBLENDVB_XMM_XMM_XMMM128_XMM, w3, w3, w0, w1))
+    # special magnitude: 0x7C00 | (mant>>13) | (mant!=0 ? 0x200 : 0) in w2
+    add(_f16c_rr(Code.VEX_VPSLLD_XMM_XMM_IMM8, w0, x, 9))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w0, w0, 9))    # mant
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPXOR_XMM_XMM_XMMM128, w1, w1, w1))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPGTD_XMM_XMM_XMMM128, w1, w0, w1)) # mant_nz
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w2, w0, 13))   # mant>>13
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPEQD_XMM_XMM_XMMM128, w0, w0, w0))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w0, w0, 27))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w0, w0, 10))   # 0x7C00
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPOR_XMM_XMM_XMMM128, w2, w2, w0))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPEQD_XMM_XMM_XMMM128, w0, w0, w0))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w0, w0, 31))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w0, w0, 9))    # 0x200
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPAND_XMM_XMM_XMMM128, w0, w1, w0))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPOR_XMM_XMM_XMMM128, w2, w2, w0))
+    # special mask exp==255 into w1, blend
+    add(_f16c_rr(Code.VEX_VPSLLD_XMM_XMM_IMM8, w0, x, 1))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w0, w0, 24))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPEQD_XMM_XMM_XMMM128, w1, w1, w1))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w1, w1, 24))   # 255
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPEQD_XMM_XMM_XMMM128, w1, w0, w1))
+    add(Instruction.create_reg_reg_reg_reg(Code.VEX_VPBLENDVB_XMM_XMM_XMMM128_XMM, w3, w3, w2, w1))
+    # sign bit (half bit 15)
+    add(_f16c_rr(Code.VEX_VPSRLD_XMM_XMM_IMM8, w0, x, 31))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w0, w0, 15))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPOR_XMM_XMM_XMMM128, w3, w3, w0))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPACKUSDW_XMM_XMM_XMMM128, w3, w3, w3))
+
+
+def _emit_ps2ph4_3reg(out, x, w, imm: int, spill_mem) -> None:
+    """3-working-register VCVTPS2PH on 4 lanes using a 16-byte spill/reload slot.
+    Leaves packed 4x16-bit halfs in the low 64 bits of w[0]."""
+    w0, w1, w2 = w
+    add = out.append
+    mode = (imm & 3) if (imm & 4) == 0 else 0
+    # Phase A: scale and round -> q in w2
+    add(_f16c_rr(Code.VEX_VPSLLD_XMM_XMM_IMM8, w0, x, 1))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w0, w0, 24))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPEQD_XMM_XMM_XMMM128, w2, w2, w2))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w1, w2, 31))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w2, w1, 8))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w1, w1, 3))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPADDD_XMM_XMM_XMMM128, w2, w2, w1))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPSUBD_XMM_XMM_XMMM128, w2, w2, w0))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPEQD_XMM_XMM_XMMM128, w1, w1, w1))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w0, w1, 31))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w1, w0, 7))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w0, w0, 4))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPADDD_XMM_XMM_XMMM128, w1, w1, w0))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w0, w0, 2))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPADDD_XMM_XMM_XMMM128, w1, w1, w0))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w0, w0, 1))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPADDD_XMM_XMM_XMMM128, w1, w1, w0))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w0, w0, 1))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPADDD_XMM_XMM_XMMM128, w1, w1, w0))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPMINSD_XMM_XMM_XMMM128, w2, w2, w1))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w2, w2, 23))
+    add(_f16c_rr(Code.VEX_VPSLLD_XMM_XMM_IMM8, w1, x, 1))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w1, w1, 1))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VMULPS_XMM_XMM_XMMM128, w0, w1, w2))
+    if mode == 0:
+        add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPEQD_XMM_XMM_XMMM128, w1, w1, w1))
+        add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w1, w1, 26))
+        add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w1, w1, 24))
+        add(Instruction.create_reg_reg_reg(Code.VEX_VADDPS_XMM_XMM_XMMM128, w1, w0, w1))
+        add(Instruction.create_reg_reg(Code.VEX_VCVTTPS2DQ_XMM_XMMM128, w2, w1))
+        add(Instruction.create_reg_reg(Code.VEX_VCVTDQ2PS_XMM_XMMM128, w1, w2))
+        add(Instruction.create_reg_reg_reg(Code.VEX_VSUBPS_XMM_XMM_XMMM128, w1, w1, w0))
+        add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPEQD_XMM_XMM_XMMM128, w0, w0, w0))
+        add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w0, w0, 26))
+        add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w0, w0, 24))
+        add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPEQD_XMM_XMM_XMMM128, w1, w1, w0))
+        add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w0, w2, 31))
+        add(Instruction.create_reg_reg_u32(Code.VEX_VPSRAD_XMM_XMM_IMM8, w0, w0, 31))
+        add(Instruction.create_reg_reg_reg(Code.VEX_VPAND_XMM_XMM_XMMM128, w1, w1, w0))
+        add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w1, w1, 31))
+        add(Instruction.create_reg_reg_reg(Code.VEX_VPSUBD_XMM_XMM_XMMM128, w2, w2, w1))
+    elif mode == 3:
+        add(Instruction.create_reg_reg(Code.VEX_VCVTTPS2DQ_XMM_XMMM128, w2, w0))
+    else:
+        add(Instruction.create_reg_reg(Code.VEX_VCVTTPS2DQ_XMM_XMMM128, w2, w0))
+        add(Instruction.create_reg_reg(Code.VEX_VCVTDQ2PS_XMM_XMMM128, w1, w2))
+        add(Instruction.create_reg_reg_reg(Code.VEX_VSUBPS_XMM_XMM_XMMM128, w1, w0, w1))
+        add(Instruction.create_reg_reg_reg(Code.VEX_VPXOR_XMM_XMM_XMMM128, w0, w0, w0))
+        add(Instruction.create_reg_reg_reg_u32(Code.VEX_VCMPPS_XMM_XMM_XMMM128_IMM8, w0, w0, w1, 1))
+        add(_f16c_rr(Code.VEX_VPSRAD_XMM_XMM_IMM8, w1, x, 31))
+        if mode == 1:
+            add(Instruction.create_reg_reg_reg(Code.VEX_VPAND_XMM_XMM_XMMM128, w0, w0, w1))
+        else:
+            add(Instruction.create_reg_reg_reg(Code.VEX_VPANDN_XMM_XMM_XMMM128, w0, w1, w0))
+        add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w0, w0, 31))
+        add(Instruction.create_reg_reg_reg(Code.VEX_VPADDD_XMM_XMM_XMMM128, w2, w2, w0))
+    # Phase B: base result = ((max(E,113)-113)<<10)+q, spilled to memory
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPEQD_XMM_XMM_XMMM128, w0, w0, w0))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w1, w0, 31))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w0, w1, 6))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w1, w1, 5))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPADDD_XMM_XMM_XMMM128, w0, w0, w1))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w1, w1, 1))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPADDD_XMM_XMM_XMMM128, w0, w0, w1))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w1, w1, 4))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPADDD_XMM_XMM_XMMM128, w0, w0, w1))  # 113
+    add(_f16c_rr(Code.VEX_VPSLLD_XMM_XMM_IMM8, w1, x, 1))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w1, w1, 24))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPMAXSD_XMM_XMM_XMMM128, w1, w1, w0))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPSUBD_XMM_XMM_XMMM128, w1, w1, w0))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w1, w1, 10))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPADDD_XMM_XMM_XMMM128, w1, w1, w2))
+    add(Instruction.create_mem_reg(Code.VEX_VMOVDQU_XMMM128_XMM, spill_mem, w1))
+    # overflow
+    add(_f16c_rr(Code.VEX_VPSLLD_XMM_XMM_IMM8, w0, x, 1))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w0, w0, 24))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPEQD_XMM_XMM_XMMM128, w2, w2, w2))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w1, w2, 25))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w2, w1, 3))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPADDD_XMM_XMM_XMMM128, w2, w1, w2))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPGTD_XMM_XMM_XMMM128, w1, w0, w2))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPEQD_XMM_XMM_XMMM128, w2, w2, w2))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w2, w2, 24))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPEQD_XMM_XMM_XMMM128, w2, w0, w2))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPANDN_XMM_XMM_XMMM128, w1, w2, w1))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPEQD_XMM_XMM_XMMM128, w0, w0, w0))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w0, w0, 27))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w0, w0, 10))
+    if mode == 3:
+        add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPEQD_XMM_XMM_XMMM128, w2, w2, w2))
+        add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w2, w2, 31))
+        add(Instruction.create_reg_reg_reg(Code.VEX_VPSUBD_XMM_XMM_XMMM128, w0, w0, w2))
+    elif mode == 1:
+        add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPEQD_XMM_XMM_XMMM128, w2, w2, w2))
+        add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w2, w2, 31))
+        add(Instruction.create_reg_reg_reg(Code.VEX_VPSUBD_XMM_XMM_XMMM128, w0, w0, w2))
+        add(_f16c_rr(Code.VEX_VPSRLD_XMM_XMM_IMM8, w2, x, 31))
+        add(Instruction.create_reg_reg_reg(Code.VEX_VPADDD_XMM_XMM_XMMM128, w0, w0, w2))
+    elif mode == 2:
+        add(_f16c_rr(Code.VEX_VPSRLD_XMM_XMM_IMM8, w2, x, 31))
+        add(Instruction.create_reg_reg_reg(Code.VEX_VPSUBD_XMM_XMM_XMMM128, w0, w0, w2))
+    add(Instruction.create_reg_mem(Code.VEX_VMOVDQU_XMM_XMMM128, w2, spill_mem))
+    add(Instruction.create_reg_reg_reg_reg(Code.VEX_VPBLENDVB_XMM_XMM_XMMM128_XMM, w2, w2, w0, w1))
+    add(Instruction.create_mem_reg(Code.VEX_VMOVDQU_XMMM128_XMM, spill_mem, w2))
+    # special
+    add(_f16c_rr(Code.VEX_VPSLLD_XMM_XMM_IMM8, w0, x, 9))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w0, w0, 9))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPXOR_XMM_XMM_XMMM128, w1, w1, w1))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPGTD_XMM_XMM_XMMM128, w1, w0, w1))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w2, w0, 13))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPEQD_XMM_XMM_XMMM128, w0, w0, w0))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w0, w0, 27))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w0, w0, 10))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPOR_XMM_XMM_XMMM128, w2, w2, w0))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPEQD_XMM_XMM_XMMM128, w0, w0, w0))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w0, w0, 31))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w0, w0, 9))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPAND_XMM_XMM_XMMM128, w0, w1, w0))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPOR_XMM_XMM_XMMM128, w2, w2, w0))
+    add(_f16c_rr(Code.VEX_VPSLLD_XMM_XMM_IMM8, w0, x, 1))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w0, w0, 24))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPEQD_XMM_XMM_XMMM128, w1, w1, w1))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w1, w1, 24))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPEQD_XMM_XMM_XMMM128, w1, w0, w1))
+    add(Instruction.create_reg_mem(Code.VEX_VMOVDQU_XMM_XMMM128, w0, spill_mem))
+    add(Instruction.create_reg_reg_reg_reg(Code.VEX_VPBLENDVB_XMM_XMM_XMMM128_XMM, w0, w0, w2, w1))
+    # sign + pack
+    add(_f16c_rr(Code.VEX_VPSRLD_XMM_XMM_IMM8, w1, x, 31))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w1, w1, 15))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPOR_XMM_XMM_XMMM128, w0, w0, w1))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPACKUSDW_XMM_XMM_XMMM128, w0, w0, w0))
+
+
+def _emit_ph2ps4(out, x, w) -> None:
+    """Vectorized VCVTPH2PS on 4 half lanes. x is read-only XMM (low 64 bits contain
+    4 halfs) or an m64 memory operand; w is 4 saved working XMM regs. Result: 4 floats
+    in w[3]."""
+    w0, w1, w2, w3 = w
+    add = out.append
+    def movzx(dst):
+        add(_f16c_rr(Code.VEX_VPMOVZXWD_XMM_XMMM64, dst, x))
+    # normal magnitude in w3
+    movzx(w0)
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w1, w0, 10))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w1, w1, 27))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w1, w1, 27))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w2, w0, 22))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w2, w2, 22))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w3, w1, 23))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w2, w2, 13))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPOR_XMM_XMM_XMMM128, w3, w3, w2))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPEQD_XMM_XMM_XMMM128, w2, w2, w2))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w2, w2, 29))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w2, w2, 4))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w2, w2, 23))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPADDD_XMM_XMM_XMMM128, w3, w3, w2))
+    # denorm magnitude in w0
+    movzx(w0)
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w0, w0, 22))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w0, w0, 22))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w0, w0, 13))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPEQD_XMM_XMM_XMMM128, w2, w2, w2))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w1, w2, 31))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w2, w1, 5))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w1, w1, 2))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPADDD_XMM_XMM_XMMM128, w2, w2, w1))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w1, w1, 2))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPADDD_XMM_XMM_XMMM128, w1, w2, w1))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w1, w1, 23))
+    add(Instruction.create_reg_reg(Code.VEX_VCVTDQ2PS_XMM_XMMM128, w0, w0))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPSUBD_XMM_XMM_XMMM128, w0, w0, w1))
+    movzx(w1)
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w1, w1, 22))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w1, w1, 22))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPXOR_XMM_XMM_XMMM128, w2, w2, w2))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPGTD_XMM_XMM_XMMM128, w2, w1, w2))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPAND_XMM_XMM_XMMM128, w0, w0, w2))
+    # exp==0 mask/blend
+    movzx(w1)
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w1, w1, 10))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w1, w1, 27))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w1, w1, 27))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPXOR_XMM_XMM_XMMM128, w2, w2, w2))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPEQD_XMM_XMM_XMMM128, w2, w1, w2))
+    add(Instruction.create_reg_reg_reg_reg(Code.VEX_VPBLENDVB_XMM_XMM_XMMM128_XMM, w3, w3, w0, w2))
+    # special magnitude in w2
+    movzx(w1)
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w0, w1, 22))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w0, w0, 22))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w0, w0, 13))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPEQD_XMM_XMM_XMMM128, w2, w2, w2))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w1, w2, 24))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w2, w1, 23))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPOR_XMM_XMM_XMMM128, w2, w2, w0))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPXOR_XMM_XMM_XMMM128, w1, w1, w1))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPGTD_XMM_XMM_XMMM128, w1, w0, w1))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPEQD_XMM_XMM_XMMM128, w0, w0, w0))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w0, w0, 31))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w0, w0, 22))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPAND_XMM_XMM_XMMM128, w0, w1, w0))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPOR_XMM_XMM_XMMM128, w2, w2, w0))
+    # exp==31 mask/blend
+    movzx(w1)
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w1, w1, 10))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w1, w1, 27))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w1, w1, 27))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPEQD_XMM_XMM_XMMM128, w0, w0, w0))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w0, w0, 27))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPCMPEQD_XMM_XMM_XMMM128, w1, w1, w0))
+    add(Instruction.create_reg_reg_reg_reg(Code.VEX_VPBLENDVB_XMM_XMM_XMMM128_XMM, w3, w3, w2, w1))
+    # sign
+    movzx(w0)
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSRLD_XMM_XMM_IMM8, w0, w0, 15))
+    add(Instruction.create_reg_reg_u32(Code.VEX_VPSLLD_XMM_XMM_IMM8, w0, w0, 31))
+    add(Instruction.create_reg_reg_reg(Code.VEX_VPOR_XMM_XMM_XMMM128, w3, w3, w0))
+
+
+def _lower_f16c(insn: Instruction) -> List[Instruction]:
+    cname = CODE_NAMES[insn.code]
+    mnem = MNEM_NAMES[insn.mnemonic]
+    temps = pick_vec_temps(insn, 4)
+    w = [XMM_REGS[t] for t in temps]
+    out = [_f16c_save_tmp(t, slot) for slot, t in enumerate(temps)]
+
+    if mnem == 'VCVTPH2PS':
+        if cname == 'VEX_VCVTPH2PS_XMM_XMMM64':
+            src = extract_mem(insn) if insn.op1_kind == OpKind.MEMORY else insn.op1_register
+            _emit_ph2ps4(out, src, w)
+            out.append(Instruction.create_reg_reg(Code.VEX_VMOVDQA_XMM_XMMM128, insn.op0_register, w[3]))
+        elif cname == 'VEX_VCVTPH2PS_YMM_XMMM128':
+            d_ymm = insn.op0_register
+            d_idx = REG_TO_VEC_IDX[d_ymm]
+            d_xmm = XMM_REGS[d_idx]
+            if insn.op1_kind == OpKind.MEMORY:
+                _emit_ph2ps4(out, extract_mem(insn, 0), w)
+                out.append(Instruction.create_reg_reg(Code.VEX_VMOVDQA_XMM_XMMM128, d_xmm, w[3]))
+                _emit_ph2ps4(out, extract_mem(insn, 8), w)
+                out.append(Instruction.create_reg_reg_reg_u32(Code.VEX_VINSERTF128_YMM_YMM_XMMM128_IMM8, d_ymm, d_ymm, w[3], 1))
+            else:
+                s_xmm = insn.op1_register
+                s_idx = REG_TO_VEC_IDX[s_xmm]
+                if d_idx != s_idx:
+                    out.append(Instruction.create_reg_reg_u32(Code.VEX_VPSRLDQ_XMM_XMM_IMM8, d_xmm, s_xmm, 8))
+                    _emit_ph2ps4(out, d_xmm, w)
+                    out.append(Instruction.create_reg_reg_reg_u32(Code.VEX_VINSERTF128_YMM_YMM_XMMM128_IMM8, d_ymm, d_ymm, w[3], 1))
+                    _emit_ph2ps4(out, s_xmm, w)
+                    out.append(Instruction.create_reg_reg_reg_u32(Code.VEX_VINSERTF128_YMM_YMM_XMMM128_IMM8, d_ymm, d_ymm, w[3], 0))
+                else:
+                    _emit_ph2ps4(out, s_xmm, w)
+                    out.append(Instruction.create_reg_reg_u32(Code.VEX_VPSRLDQ_XMM_XMM_IMM8, d_xmm, s_xmm, 8))
+                    out.append(Instruction.create_reg_reg_reg_u32(Code.VEX_VINSERTF128_YMM_YMM_XMMM128_IMM8, d_ymm, d_ymm, w[3], 1))
+                    _emit_ph2ps4(out, d_xmm, w)
+                    out.append(Instruction.create_reg_reg_reg_u32(Code.VEX_VINSERTF128_YMM_YMM_XMMM128_IMM8, d_ymm, d_ymm, w[3], 0))
+                    out.append(Instruction.create_reg_reg_reg_u32(Code.VEX_VPERM2F128_YMM_YMM_YMMM256_IMM8, d_ymm, d_ymm, d_ymm, 0x01))
+        else:
+            raise NotImplementedError(f'Unhandled F16C instruction: {cname}: {insn}')
+    elif mnem == 'VCVTPS2PH':
+        imm = insn.immediate8
+        if cname == 'VEX_VCVTPS2PH_XMMM64_XMM_IMM8':
+            src = insn.op1_register
+            _emit_ps2ph4(out, src, w, imm)
+            if insn.op0_kind == OpKind.MEMORY:
+                out.append(Instruction.create_mem_reg(Code.VEX_VMOVQ_RM64_XMM, extract_mem(insn), w[3]))
+            else:
+                out.append(Instruction.create_reg_reg(Code.VEX_VMOVQ_XMM_XMMM64, insn.op0_register, w[3]))
+        elif cname == 'VEX_VCVTPS2PH_XMMM128_YMM_IMM8':
+            src_y = insn.op1_register
+            s_idx = REG_TO_VEC_IDX[src_y]
+            s_xmm = XMM_REGS[s_idx]
+            if insn.op0_kind == OpKind.MEMORY:
+                mem = extract_mem(insn, 0)
+                out.append(Instruction.create_mem_reg_u32(Code.VEX_VEXTRACTF128_XMMM128_YMM_IMM8, mem, src_y, 1))
+                out.append(Instruction.create_reg_mem(Code.VEX_VMOVDQU_XMM_XMMM128, w[3], mem))
+                _emit_ps2ph4_3reg(out, w[3], [w[0], w[1], w[2]], imm, mem)
+                out.append(Instruction.create_mem_reg(Code.VEX_VMOVQ_RM64_XMM, extract_mem(insn, 8), w[0]))
+                _emit_ps2ph4(out, s_xmm, w, imm)
+                out.append(Instruction.create_mem_reg(Code.VEX_VMOVQ_RM64_XMM, extract_mem(insn, 0), w[3]))
+            else:
+                d_xmm = insn.op0_register
+                d_idx = REG_TO_VEC_IDX[d_xmm]
+                if d_idx != s_idx:
+                    out.append(Instruction.create_reg_reg_u32(Code.VEX_VEXTRACTF128_XMMM128_YMM_IMM8, d_xmm, src_y, 1))
+                    _emit_ps2ph4(out, d_xmm, w, imm)
+                    out.append(Instruction.create_reg_reg(Code.VEX_VMOVQ_XMM_XMMM64, d_xmm, w[3]))
+                    _emit_ps2ph4(out, s_xmm, w, imm)
+                    out.append(Instruction.create_reg_reg_reg(Code.VEX_VPUNPCKLQDQ_XMM_XMM_XMMM128, d_xmm, w[3], d_xmm))
+                else:
+                    _emit_ps2ph4(out, s_xmm, w, imm)
+                    out.append(Instruction.create_reg_reg_u32(Code.VEX_VEXTRACTF128_XMMM128_YMM_IMM8, d_xmm, src_y, 1))
+                    out.append(Instruction.create_reg_reg_reg_u32(Code.VEX_VINSERTF128_YMM_YMM_XMMM128_IMM8, YMM_REGS[d_idx], YMM_REGS[d_idx], w[3], 1))
+                    _emit_ps2ph4(out, d_xmm, w, imm)
+                    out.append(Instruction.create_reg_reg_u32(Code.VEX_VEXTRACTF128_XMMM128_YMM_IMM8, w[0], YMM_REGS[d_idx], 1))
+                    out.append(Instruction.create_reg_reg_reg(Code.VEX_VPUNPCKLQDQ_XMM_XMM_XMMM128, d_xmm, w[0], w[3]))
+        else:
+            raise NotImplementedError(f'Unhandled F16C instruction: {cname}: {insn}')
+    for slot in range(3, -1, -1):
+        out.append(_f16c_restore_tmp(temps[slot], slot))
+    return out
+
+
+
 def lower_single(insn: Instruction, label_base: int = (1 << 60)) -> Tuple[List[Instruction], int]:
-    """Lowers one unsupported Instruction into a sequence of Ivy Bridge native Instructions.
+    """Lowers one unsupported Instruction into a sequence of Sandy Bridge / Ivy Bridge native Instructions.
     Returns (instructions, next_label_base)."""
     cname = CODE_NAMES[insn.code]
     mnem = MNEM_NAMES[insn.mnemonic]
@@ -569,6 +1054,9 @@ def lower_single(insn: Instruction, label_base: int = (1 << 60)) -> Tuple[List[I
             if insn.op1_kind == OpKind.MEMORY:
                 return [Instruction.create_reg_mem(target_code, insn.op0_register, extract_mem(insn))], label_base
             return [Instruction.create_reg_reg(target_code, insn.op0_register, insn.op1_register)], label_base
+
+    if mnem in ('VCVTPH2PS', 'VCVTPS2PH'):
+        return _lower_f16c(insn), label_base
 
     if mnem in ('MONITORX', 'CLWB'):
         return [Instruction.create(Code.NOPQ)], label_base

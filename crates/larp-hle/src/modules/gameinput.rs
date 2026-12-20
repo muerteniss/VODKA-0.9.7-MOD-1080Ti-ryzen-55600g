@@ -23,7 +23,7 @@ use std::ffi::c_void;
 use std::ops::Deref;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Condvar, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{Condvar, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
@@ -379,10 +379,30 @@ fn with_keys(pad: PadState, keys: &PadState) -> PadState {
     }
 }
 
+/// Built-in F7/F8/F9 hotkeys can be reserved for external mods with
+/// `LARP_RESERVE_F7=1`, `LARP_RESERVE_F8=1` / `LARP_RESERVE_F9=1` (the F5
+/// equivalent is `LARP_RESERVE_F5`, used for the Kerosene trainer). Reserved
+/// keys are neither handled nor removed from the input the title and mods see.
+pub(super) fn reserve_mod_key(vk: u8) -> bool {
+    let idx = match vk {
+        0x76 => 0usize,
+        0x77 => 1,
+        0x78 => 2,
+        _ => return false,
+    };
+    static RESERVED: OnceLock<[bool; 3]> = OnceLock::new();
+    RESERVED
+        .get_or_init(|| ["LARP_RESERVE_F7", "LARP_RESERVE_F8", "LARP_RESERVE_F9"].map(|name| std::env::var_os(name).is_some_and(|v| v == "1")))
+        [idx]
+}
+
 /// The performance panel's key, F9 (`larp_gpu::overlay::perf`): each
 /// press shows or hides the panel. The title is not given the key.
 fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
     const F9: u8 = 0x78;
+    if reserve_mod_key(F9) {
+        return keys;
+    }
     static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let held = keys.iter().any(|k| k.virtual_key == F9);
     if HELD.swap(held, Ordering::Relaxed) != held && held {
@@ -453,6 +473,7 @@ fn menu_held(pad: &PadState, keys: &[KeyState], back: u32, chord: bool) -> u32 {
     ];
     let mut held = KEYS
         .iter()
+        .filter(|(vk, _)| !(*vk == 0x76 && reserve_mod_key(*vk)))
         .filter(|(vk, _)| keys.iter().any(|k| k.virtual_key == *vk))
         .fold(0, |all, (_, action)| all | action);
     held |= BUTTONS.iter().filter(|(bit, _)| pad.buttons & bit != 0).fold(0, |all, (_, action)| all | action);
@@ -577,7 +598,9 @@ fn menu_back_sources_remain_distinct() {
 // B is joined across devices. Leave it down if any visible source is a
 // fresh press, including a script sharing slot zero with a physical pad.
 fn filter_menu_input(pad: &mut PadState, keys: &mut Vec<KeyState>, back: u32, closing: u32) {
-    keys.retain(|key| key.virtual_key != 0x76 && !mnk::closing_key(key.virtual_key, closing));
+    keys.retain(|key| {
+        (reserve_mod_key(0x76) || key.virtual_key != 0x76) && !mnk::closing_key(key.virtual_key, closing)
+    });
     if back != 0 && back & !closing == 0 {
         pad.buttons &= !B;
     }

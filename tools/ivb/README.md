@@ -1,8 +1,8 @@
-# AVX1 (Ivy Bridge) title-image translator
+# AVX1 (Sandy Bridge / Ivy Bridge) title-image translator
 
 Static AOT translator used by PascalVODKA's legacy CPU mode (`docs/legacy-avx1-cpu.md`).
 
-It decodes the six Xbox Series title PE images from your own game folder, lowers unsupported instructions (AVX2, FMA, BMI1/2, ADX, LZCNT, MOVBE, SSE4A, CLZERO, MONITORX/MWAITX, EVEX forms) to Ivy Bridge AVX1 + SSE4.2 + F16C, adds out-of-line trampolines in a new `.ivb` section, and writes `victory-ivb-<hash16>.dll`. `larp-loader` loads those images when present.
+It decodes the six Xbox Series title PE images from your own game folder, lowers unsupported instructions (AVX2, FMA, BMI1/2, ADX, LZCNT, MOVBE, SSE4A, CLZERO, MONITORX/MWAITX, EVEX forms, and F16C `VCVTPH2PS`/`VCVTPS2PH`) to Sandy Bridge AVX1 + SSE4.2 (no F16C), adds out-of-line trampolines in a new `.ivb` section, and writes `victory-ivb-<hash16>.dll`. `larp-loader` loads those images when present; the same lowered images run on Ivy Bridge as well.
 
 ## Usage
 
@@ -24,16 +24,16 @@ Options / environment: `--game-dir` (`GTA6_GAME_DIR`), `--out-dir` (`VODKA_IVB_O
 ## Files
 
 - `aot_patch_pe.py` — PE driver: `.pdata` + leaf-gap decoding, in-place rewrites, trampoline section, `LoadLibraryExW` check.
-- `ivb_lower.py` — instruction lowerer (222 forms) and its audit tables.
+- `ivb_lower.py` - instruction lowerer (226 forms, including F16C half-float conversions) and its audit tables.
 - `exact_codes.json` — audited instruction-form table.
 - `make-ivb-images.cmd` — Windows wrapper.
 - `scan_legacy_pe.py` — PE audit for unsupported/BMI2 (`shlx`/`shrx`/`bzhi`/`pdep`/`pext`) code (e.g. `py -3.12 tools\ivb\scan_legacy_pe.py d3d12.dll`).
 
 ## Scope and caveats
 
-- Target ISA: Ivy Bridge (AVX1 + SSE4.2 + POPCNT + F16C, no AVX2/FMA/BMI). **Sandy Bridge (i5-2500K etc.) is not supported yet**: the title executes F16C instructions (`VCVTPH2PS`/`VCVTPS2PH`), which Sandy Bridge lacks.
+- Target ISA: Sandy Bridge (AVX1 + SSE4.2 + POPCNT + PCLMULQDQ + AES, no AVX2/FMA/BMI/F16C) and Ivy Bridge (the same code also runs there). The title's F16C half-float conversions (`VCVTPH2PS` and `VCVTPS2PH`, 128/256-bit register and memory forms, all four rounding modes, NaN/Inf/denormal/overflow behavior) are lowered to AVX1/SSE4.x integer/float vector sequences.
 - Tested with game build 1.0.2.1 (`game_scarlett_master.exe` BLAKE3 `b99f876b74d4a77f...`). Other title builds need the translator rerun; RVAs and hashes differ.
-- The lowerer reserves TEB `gs:[0x1580..0x1600]` (TLS slots 32..47), reserved by `larp_loader::reserve_ivb_tls_scratch()` at the start of `main()`.
+- The lowerer reserves TEB `gs:[0x1580..0x1600]` (TLS slots 32..47), reserved by `larp_loader::reserve_ivb_tls_scratch()` at the start of `main()`. The F16C lowerings use four saved YMM temporaries in the full 128-byte block (no GPR scratch) and touch no stack memory.
 - Images are derived from your game files; nothing proprietary is included here.
 
 ## Credit

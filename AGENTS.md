@@ -94,5 +94,5 @@ enough; it is not a credential. If you used nothing, say `none`.
 - [ ] In-game run on the GTX 1080 Ti at the documented spot: base fps within noise of the baseline, no device
       removal, `with_miss_form=5`, draws dropped back to 0 after the pipeline cache settles.
 - [ ] Any change claimed for another card (RX 580, Arc, non-AVX2 CPU) has a log from that card.
-- [ ] `CHANGELOG.md` entry, version bumped in all four places, README updated where numbers moved.
+- [ ] `CHANGELOG.md` entry, version bumped in all five places (see `UPSTREAM.md`), README updated where numbers moved.
 - [ ] Release zip built, extracted clean, `scripts/check-install.ps1` passes, hash verified after upload.

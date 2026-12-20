@@ -4,7 +4,7 @@ Fixed in 0.9.4 (preload) and 0.9.5 (delay-load notify hook). Reported as #76 and
 
 ## Symptom
 
-The world does not render (empty sky and HUD, every mesh pipeline refused), while `d3d12.dll` (698,880 bytes) and the `meshemu\` folder sit beside `vodka.exe`. The log says:
+The world does not render (empty sky and HUD, every mesh pipeline refused), while `d3d12.dll` (698,880 bytes in the reported 0.9.3/0.9.4 builds; 688,128 bytes from 0.9.9, rebuilt baseline SSE2) and the `meshemu\` folder sit beside `vodka.exe`. The log says:
 
 ```
 INFO larp_gpu::meshemu: mesh shaders: the mesh shader patch's d3d12.dll (cards without mesh shaders) is not loaded patch=false

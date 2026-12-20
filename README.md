@@ -1,17 +1,5 @@
 # PascalVODKA
 
-**## Custom Mod Highlights (v0.9.10.01 — GTX 1080 Ti & Ryzen 5 5600G)
-
-This custom build combines the **PascalVODKA v0.9.10** runtime (featuring live F10 lighting presets and Pascal mesh-shader/lighting support) with **backported upstream VODKA v0.8.1 CPU & Wave32 performance optimizations** tuned specifically for **6-core / 12-thread CPUs (Ryzen 5 5600G)** and **11 GB Pascal GPUs (GTX 1080 Ti)**:
-
-- **Disabled `LARP_PINGPONG_EXCHANGE` by Default (`crates/larp-shader/src/emit/lower.rs`, upstream PR #2835):** Turns off two-bank Wave64-on-Wave32 LDS ping-pong exchanges by default, eliminating major compute stalls (`CS_IrradianceCache_Shade`) and reflection ghosting on NVIDIA Pascal/Wave32 hardware.
-- **Global Table Rewrite Priority Elevation (`crates/larp-gpu/src/list/thin.rs`, upstream PR #1896):** Ports `elevate_writer()` and `REWRITE_PREV_PRIO` so threads rewriting global descriptor tables temporarily elevate priority (`THREAD_PRIORITY_ABOVE_NORMAL`) and restore cleanly on drop, preventing background list translators from starving the main game thread on 6C/12T CPUs.
-- **Single-Append Fixed-Size Command Recording (`crates/larp-gpu/src/list/thin.rs`, upstream PR #2737):** Replaces two-step header + slice appends in `Front::put` with stack-encoded fixed-size arrays (`[u64; N]`), cutting main-thread (`busiest thread`) CPU overhead from ~92% down to ~54–68% during high-speed highway driving.
-- **Tuned `Run-Pascal.cmd` & `settings.ini` Profile (6C/12T + 11 GB VRAM):**
-  - Caps auxiliary workers (`LARP_HEAP_PASS_HELPERS=2`, `LARP_IN_WORLD_PIPELINE_WORKERS=2`, `LARP_THIN_PRIORITY=normal`) to prevent thread oversubscription on 6-core CPUs and push GTX 1080 Ti utilization to **95–100%**.
-  - Sets `LARP_CARD_BUDGET=10240` (10 GiB target) and `LARP_LAZY_PIPELINES=1` to eliminate VRAM thrashing and shader compilation hitches while keeping full **100% `draw_scale`** shadow distance.
-  - Preserves live F10 lighting presets (`night / contrast` and `day / indoor`) and `app.skuza.vodka` data/cache compatibility.
-
 **VODKA for NVIDIA GTX 10 (Pascal) cards.** An unofficial fork of [VODKA](https://github.com/skuza-oss/vodka) that carries the GTX 10 support of [pascal-gtx10](https://github.com/cicicitroen/pascal-gtx10): mesh-shader emulation on cards that have no mesh shaders, a live-tunable indirect-light stand-in, clean ray misses, frame generation on any card, and the pack's Pascal-specific fixes.
 
 VODKA (by **skuza**) is a high-performance standalone Windows x64 fork of `larp`, an Xbox Series compatibility layer. It runs the title from a copy you supply and focuses on pushing rendered frame rates, VRAM stability, and effortless PC setup. This fork keeps VODKA's CPU-side work and adds what a GTX 10 card needs to render the title at all. It was built and measured on a **GTX 1080 Ti**.
@@ -20,19 +8,21 @@ VODKA (by **skuza**) is a high-performance standalone Windows x64 fork of `larp`
 
 All documentation in this repository is **English only**.
 
+**Current release:** **v0.9.14** (base: upstream VODKA **v0.7.5**). See [CHANGELOG.md](CHANGELOG.md) for what was taken from upstream and what was kept.
+
 ## Upstream projects
 
 - **VODKA** — the base fork, by skuza and contributors: [skuza-oss/vodka](https://github.com/skuza-oss/vodka)
 - **pascal-gtx10** — the GTX 10 pack this fork ports, by cicicitroen and contributors: [cicicitroen/pascal-gtx10](https://github.com/cicicitroen/pascal-gtx10)
 - **larp** — the Xbox Series compatibility layer both are built on: [larpcity/larp](https://github.com/larpcity/larp)
-- **Current base** - VODKA **v0.7.5** (PascalVODKA 0.9.0). See [CHANGELOG.md](CHANGELOG.md) for what was taken and what was kept.
-- **Tracking upstream** — remotes, branches, merge steps and conflict hotspots: [UPSTREAM.md](UPSTREAM.md)
+- **Base and upstream tracking** — remotes, branches, merge steps, ported commits and evaluated fork candidates: [UPSTREAM.md](UPSTREAM.md)
 
 ## What this fork adds
 
-- **Mesh-shader emulation (meshemu)**: the pack's mesh-shader conversion, corner batches and skip lists, so a Pascal card can run the title's mesh pipelines through the compute path.
-- **Indirect-light stand-in**: a live-tunable ambient light pass (`ambient-live.txt`) that keeps interiors and overcast scenes lit when the card has no ray tracing. Offsets and smoothing are adjustable while the game runs.
+- **Mesh-shader emulation (meshemu)**: the pack's mesh-shader conversion, corner batches and skip lists, so a Pascal card can run the title's mesh pipelines through the compute path. The bundled `d3d12.dll` proxy is built baseline SSE2 (no `/arch:AVX2`, no BMI2 `shlx`) since 0.9.9, and is preloaded before mods with a delay-load hook since 0.9.4/0.9.5.
+- **Indirect-light stand-in**: a live-tunable ambient light pass (`ambient-live.txt`) that keeps interiors and overcast scenes lit when the card has no ray tracing. Offsets and smoothing are adjustable while the game runs. Since 0.9.10 the profile sets `scene=`, which bounds the fixed neutral fill and `night` floor by the scene's slow mean light so dark scenes stay dark instead of washing out under auto exposure (#113/#114); 0.9.12 makes the neutral fill actually reach the diffuse resolve and ships `scene=6` (neutral fill = `min(2, 6 × scene mean)`), matching the previous `ambient=6` brightness while removing the estimator's colored night residue (#120).
 - **Clean ray misses and Pascal lowering**: `LARP_RT_MISS` translation, barycentric and 16-bit lowering, and the TEX LAYOUT hang skip for GTX 10 drivers.
+- **Legacy AVX1 CPU support (Sandy Bridge / Ivy Bridge)**: since 0.9.8 the release ships `vodka-avx1.exe` (AVX1 + SSE4.2, no AVX2/FMA/BMI), the launcher picks it automatically on pre-Haswell CPUs, and `tools\ivb\` contains the static AOT title-image translator. Since 0.9.13 the legacy runtime is built for `target-cpu=sandybridge` and the translator lowers the title's F16C half-float conversions (`VCVTPH2PS` / `VCVTPS2PH`, all XMM/YMM register and memory forms, all rounding modes, NaN/Inf/denormal/overflow exact) to AVX1/SSE4.x, so **Sandy Bridge (i5-2500K/i7-2600K)** works; the same images also run on Ivy Bridge. See [docs/legacy-avx1-cpu.md](docs/legacy-avx1-cpu.md).
 - **Lighting on cards without ray tracing**: a device below ray-tracing tier 1.1 makes every substituted ray-tracing site miss by itself, so the passes that write the lighting run instead of being refused (that refusal is what reads as black shadows and blinding emissives). `LARP_SOFT_RT=1` goes further: no site is substituted, each program keeps its BVH walk and the node test runs in software — real GI, reflections and ray-traced shadows, at shader-core cost.
 - **Local-light shadows without ray tracing**: the five local-light shadow-ray programs have no translation, so on a card below tier 1.1 they used to be dropped, the shadow mask was never written, and everything near a street lamp, headlight or sign read as fully shadowed (black cars, windows and sky edges at night). Each now ships a *miss form* (`<hash>.compute.miss.dxil`, built with `-D LARP_RT_MISS`) that runs the pass with every shadow ray missing: lights reach the geometry they touch, without ray-traced occlusion. The log shows `with_miss_form=5` and no dropped draws.
 
@@ -48,19 +38,19 @@ All documentation in this repository is **English only**.
 | Test | Result |
 |---|---|
 | VODKA + Pascal port vs the LarpCity 1.3.1-rc.2 build, same spot, ~3,400 draws | **32.0 vs 26.9 fps (+19%)** |
-| Sustained idle in-world, 3x MVFG | **30.7 real fps**, zero frame gaps of 70 ms or more over 10 minutes |
-| Present rate | about 92 presents/s (3 x 30.7), above a 60 Hz display |
+| Live v0.9.10 · FSR 0.5 + XeSS 3.0.2 FG 2x · 30 fps cap | **30 base / p10 30 fps** (~60 shown at 2x), **0 stalls ≥150 ms**, resolve 0 failed, 2k–3.9k draws/frame over repeated 10-minute ticks |
+| Sustained idle in-world · 3x MVFG · render scale 0.9 | **30.7 real fps**, zero frame gaps ≥70 ms over 10 minutes; about 92 presented/s in the 3x run |
 
-Conditions: tuned `settings.ini`, full textures, shadows on, effects high, render scale 0.9 with 4x MVFG, pipeline caches warm. Frame rate depends on the scene, the driver and the card.
+Conditions: tuned `settings.ini`, full textures, shadows on, effects high, warm pipeline caches; the live row used FSR 0.5 upscaling with the XeSS 3.0.2 runtime, 2x frame generation, `scene=1` (0.9.12 ships `scene=6` with the working neutral fill), and the watchdog's 10-minute measurement window. Frame rate depends on the scene, the driver and the card.
 
 ## Requirements
 
 - **An NVIDIA GTX 10 (Pascal) card** is the target. Tested here on a **GTX 1080 Ti**; the pack reports a GTX 1080, GTX 1070 Ti and GTX 1070 working, with 6 GB of VRAM or more. RTX cards also work and keep VODKA's own DLSS/Streamline features. AMD and Intel cards are not supported: AMD cards often crash in the driver's shader compiler. On AMD, use [LarpCity's AMD build](https://github.com/larpcity/larp/releases).
-- **Windows 10 1909 or newer** x64 and an x86-64-v3 CPU with AVX2. The layer needs D3D12 enhanced barriers (`D3D12_OPTIONS12`) and `ID3D12Device10`: the package ships the **Agility SDK 1.620.2** in `D3D12\` for that, which is what makes older Windows work. On Windows 11 24H2+ you can also use the system runtime with `LARP_AGILITY=0`. Without either, the layer makes no device (`no D3D12 device; command lists will not run ... 0x887A0004`). **CPUs without AVX2:** since 0.9.8 the zip also carries `vodka-avx1.exe`, built for Ivy Bridge-class CPUs (AVX1/SSE4.2/F16C, no AVX2) and a static title-image translator in `tools\ivb\`. The launcher picks `vodka-avx1.exe` automatically when the CPU lacks x86-64-v3; generate the translated images once from your own game copy with `tools\ivb\make-ivb-images.cmd "<game folder>" "<install>\cache\images"`. Sandy Bridge (i5-2500K) is not supported yet because the title uses F16C. See [docs/legacy-avx1-cpu.md](docs/legacy-avx1-cpu.md).
-- A Direct3D 12 GPU and driver with Shader Model 6.6, Resource Binding Tier 3 for direct descriptor indexing, and support for 32-lane waves. Hardware ray tracing requires DXR. The benchmark below used an RTX 3070 and the Series S preset. Other GPUs, drivers, and the Series X preset may behave differently. [Direct3D 12 descriptor indexing requirements](https://microsoft.github.io/DirectX-Specs/d3d/HLSL_SM_6_6_DynamicResources.html#device-capability).
-- The package carries **Microsoft's Agility SDK 1.620.2** in `D3D12\`, which is what provides the enhanced barriers the layer needs on Windows 10 and older Windows 11. Verified on a GTX 1080 Ti (device made, world entered, no removal); the pack's "Agility crashes GTX 10 at world entry" note predates 1.620.2. On Windows 11 24H2+ you can set `LARP_AGILITY=0` to use the system runtime instead. The downloader also offers DLSS, FidelityFX, Streamline and SDL3 for the features you use.
+- **Windows 10 1909 or newer** x64, and a Direct3D 12 GPU/driver with Shader Model 6.6, Resource Binding Tier 3 for direct descriptor indexing and 32-lane waves (hardware ray tracing requires DXR; GTX 10 uses the layer's miss/stand-in path). The package ships **Microsoft's Agility SDK 1.620.2** in `D3D12\` for the enhanced barriers (`D3D12_OPTIONS12`) and `ID3D12Device10` that older Windows needs; it is verified on a GTX 1080 Ti (device made, world entered, no removal). On Windows 11 24H2+ you can set `LARP_AGILITY=0` to use Windows' own runtime instead. Without either, the layer makes no device (`no D3D12 device; command lists will not run ... 0x887A0004`). Other GPUs, drivers and the Series X preset may behave differently. [Direct3D 12 descriptor indexing requirements](https://microsoft.github.io/DirectX-Specs/d3d/HLSL_SM_6_6_DynamicResources.html#device-capability).
+- **CPU:** the default `vodka.exe` needs an x86-64-v3 CPU with AVX2 (Haswell/Excavator or newer). **CPUs without AVX2:** since 0.9.8 the zip also carries `vodka-avx1.exe`, now built for Sandy Bridge-class CPUs (AVX1 + SSE4.2, no AVX2/FMA/BMI/F16C), plus the static title-image translator in `tools\ivb\`. The launcher picks `vodka-avx1.exe` automatically when the CPU lacks x86-64-v3; generate the translated images once from your own game copy with `tools\ivb\make-ivb-images.cmd "<game folder>" "<install>\cache\images"`. Since 0.9.13 the translator lowers the title's F16C instructions as well, so Sandy Bridge (i5-2500K/i7-2600K) is supported; the images also run on Ivy Bridge (validated on a real Xeon E5-2690 v2 + GTX 1080 Ti). See [docs/legacy-avx1-cpu.md](docs/legacy-avx1-cpu.md).
+- **Runtimes:** fetch FidelityFX FSR (and optionally XeSS 3.0.2, DLSS, Streamline, MFG-Unlocker, SDL3) with the launcher's **System → Get Runtimes**, `Install.cmd`, or `scripts\get-runtimes.ps1`; every download is SHA-256 verified. FSR works on any card; XeSS 3.0.2 supplies both XeSS Super Resolution and XeSS Frame Generation (`libxess.dll`, `libxess_fg.dll`, `libxell.dll` in `xess\`).
 
-The release already carries **`d3d12.dll`** beside `vodka.exe`, the mesh-shader proxy from the pascal-gtx10 pack (with its `meshemu\` folder: skip lists and the converter it runs). On a GTX 10 card it is required: it converts the title's mesh draws into vertex draws, and without it those draws are dropped. Since 0.9.5 the layer preloads this proxy by full path before mods or the title start and pins its delay-loaded `d3d12.dll` imports to it with the delay-load notify hook, so a mod, overlay or plugin that loads System32's `d3d12.dll` (even one that loads both) can no longer make the imports bind to the wrong module (`docs/mesh-proxy-preload.md`). You still fetch the FidelityFX runtime (FSR) yourself with `scripts\get-runtimes.ps1 -Components FSR`.
+The release already carries **`d3d12.dll`** beside `vodka.exe`, the mesh-shader proxy from the pascal-gtx10 pack (with its `meshemu\` folder: skip lists and the converter it runs). On a GTX 10 card it is required: it converts the title's mesh draws into vertex draws, and without it those draws are dropped. Since 0.9.4 the layer preloads this proxy by full path before mods or the title start; since 0.9.5 the MSVC delay-load notify hook (`__pfnDliNotifyHook2`) pins the delay-loaded `d3d12.dll` imports to that same handle, so a mod, overlay or plugin that loads System32's `d3d12.dll` (even one that loads both) cannot make the imports bind to the wrong module (`docs/mesh-proxy-preload.md`). Since 0.9.9 the shipped proxy is rebuilt without `/arch:AVX2` (baseline SSE2, no BMI2 `shlx`) so the legacy AVX1 runtime works on Ivy Bridge; see [CHANGELOG.md](CHANGELOG.md#099---legacy-cpu-fix-baseline-d3d12dll-mesh-proxy-no-bmi2-shlx).
 
 **Do not copy files from the pascal-gtx10 pack over this folder.** That is a different build layout: it brings its own `larp.exe`, and pasting it in replaces the layer instead of patching it. This package is the patched layer already, with the proxy, its converter and the Agility runtime in the right places.
 
@@ -76,7 +66,7 @@ Download `vodka-win64.zip` and `SHA256SUMS.txt` from the latest [release](https:
 .\Install.cmd "F:\Games\YourGameFolder"
 ```
 
-It fetches the FSR runtime, checks the package, verifies the game folder, runs the preflight, and launches. Nothing is installed system-wide and no environment variables need setting.
+It fetches the FSR runtime, checks the package, verifies the game folder, runs the preflight, and launches. Nothing is installed system-wide and no environment variables need setting. For XeSS upscaling or XeSS Frame Generation, install **Intel XeSS 3.0.2** from the launcher's **System → Get Runtimes** (or `scripts\get-runtimes.ps1 -Components XeSS`).
 
 ### What it runs
 
@@ -84,10 +74,11 @@ It fetches the FSR runtime, checks the package, verifies the game folder, runs t
 |---|---|
 | `Install.cmd` | One-click wrapper for `scripts\install.ps1` |
 | `scripts\install.ps1` | The whole sequence: package check → FSR → game folder → preflight → launch |
-| `scripts\get-runtimes.ps1` | Downloads FidelityFX (`-Components FSR`), verified by SHA-256 |
+| `scripts\get-runtimes.ps1` | Downloads FidelityFX FSR and optional runtimes (`-Components XeSS,DLSS,Streamline,MFG,SDL3,...`), verified by SHA-256 |
 | `scripts\import-game.ps1` | Checks the folder holds `game_scarlett_master.exe`, saves it to `game-path.txt` |
 | `scripts\check-install.ps1` | Names anything missing and the command that fixes it |
-| `Run-Pascal.cmd` | Starts the layer with the tuned Pascal profile (FSR native 1.0, MVFG 3x, automatic input prompts, intro skipped) |
+| `Run-Pascal.cmd` | Starts the layer with the tuned Pascal profile (FSR native 1.0, MVFG 3x, automatic input prompts, intro skipped, `ambient-live.txt` lighting profile) |
+| `Run-Pascal-AVX1.cmd` | Same profile with `vodka-avx1.exe` for Sandy Bridge / Ivy Bridge CPUs without AVX2 |
 
 ### By hand, if you prefer
 
@@ -105,20 +96,22 @@ It fetches the FSR runtime, checks the package, verifies the game folder, runs t
 Pipelines compile once (a few minutes, a counter at the top of the screen). Every launch after that is quick.
 
 `Install.cmd` offers to precompile them during setup, so the first launch is instant — it takes 10–30 minutes once and can be skipped with `n`, or run later with `.\scripts\install.ps1 -Precompile`. If something looks wrong, run `.\scripts\check-install.ps1` first; it is the same check `Install.cmd` runs.
+
 ### GUI launcher
 
-Keep `vodka-launcher.exe` beside `vodka.exe` and open it. Point it to your game folder, install the verified runtimes (including NVIDIA Streamline and built-in **MFG-Unlocker** for RTX 20/30/40 DLSS Frame Generation), customize your theme in **Settings → Game & Paths** (synced live to the in-game `F9` performance HUD, `F10` menu, and Compiling Pipelines banner via `LARP_OVERLAY_THEME`), remap controls in **Settings → Keybinds**, adjust your quick graphics settings on the Play screen, and hit **Play**. Settings auto-save directly to `settings.ini` and the launcher config, and the launcher automatically checks GitHub Releases for SHA-256-verified updates. The launcher uses Microsoft Edge WebView2.
+Keep `vodka-launcher.exe` beside `vodka.exe` and open it. Point it to your game folder, install the verified runtimes from **System → Get Runtimes** (FidelityFX FSR, Intel XeSS 3.0.2, and on RTX cards NVIDIA Streamline plus built-in **MFG-Unlocker** for RTX 20/30/40 DLSS Frame Generation), customize your theme in **Settings → Game & Paths** (synced live to the in-game `F9` performance HUD, `F10` menu, and Compiling Pipelines banner via `LARP_OVERLAY_THEME`), remap controls in **Settings → Keybinds**, adjust your quick graphics settings on the Play screen, and hit **Play**. The Game tab also has the **Pascal Lighting Profile** switch (On by default) and the launcher automatically picks `vodka-avx1.exe` on a CPU without AVX2. Settings auto-save directly to `settings.ini` and the launcher config, and the launcher automatically checks GitHub Releases for SHA-256-verified updates. The launcher uses Microsoft Edge WebView2.
 
 ### Command line
 
-Open PowerShell in the extracted folder. This example downloads the Direct3D runtime, DLSS, Streamline, MFG-Unlocker (for RTX 20/30/40 DLSS Frame Generation), FidelityFX, and SDL3. Use `-Components D3D12` for the Direct3D runtime alone. The downloader verifies pinned SHA-256 digests and saves upstream license terms beside them.
+Open PowerShell in the extracted folder. This example downloads the Direct3D runtime, DLSS, Streamline, MFG-Unlocker (for RTX 20/30/40 DLSS Frame Generation), FidelityFX, XeSS 3.0.2 and SDL3. Use `-Components D3D12` for the Direct3D runtime alone. The downloader verifies pinned SHA-256 digests and saves upstream license terms beside them.
 
 ```powershell
-.\scripts\get-runtimes.ps1 -Components D3D12,DLSS,Streamline,MFG,FSR,SDL3
+.\scripts\get-runtimes.ps1 -Components D3D12,DLSS,Streamline,MFG,FSR,XeSS,SDL3
 $env:LARP_DLSS_PATH = Join-Path $PWD.Path 'dlss'
 $env:LARP_STREAMLINE_DIR = Join-Path $PWD.Path 'streamline'
 $env:LARP_MFG_UNLOCKER = Join-Path $PWD.Path 'mfg\MFGUnlocker.dll'
 $env:LARP_FSR_PATH = Join-Path $PWD.Path 'fsr'
+$env:LARP_XESS_PATH = Join-Path $PWD.Path 'xess'
 $env:LARP_RESOLUTION = '1920x1080'
 $env:LARP_FRAME_RATE = '60'
 .\vodka.exe run 'F:\Games\Xbox Series Title\game_scarlett_master.exe' --execute --console series-s
@@ -128,18 +121,32 @@ Run `.\vodka.exe config` to see the active data and cache paths. On Windows they
 
 ### GTX 10 settings
 
-Pick the layer's own frame generator:
+On a Pascal card, pick a frame generator that works without Tensor Cores. The layer supports three beside each other:
 
 ```ini
+# MVFG: the layer's own generator from motion vectors, any card, up to 4x
 frame_generator = mvfg
 frame_generation = 3x
+frame_rate = 20      # pin the base so 3x/4x generated frames land evenly
+
+# XeSS Frame Generation: needs Intel XeSS 3.0.2 in xess\ (launcher Get Runtimes)
+upscaler = fsr       # or xess; frame generation needs one of FSR/XeSS/DLSS upscalers
+frame_generator = xess
+frame_generation = 2x
+frame_rate = 30      # takes effect on restart
+
+# FSR Frame Generation: 2x on any card
+frame_generator = fsr
+frame_generation = 2x
 ```
+
+Do **not** select `upscaler = dlss` or `frame_generator = dlss` on a GTX 10 card — DLSS needs RTX Tensor Cores and NGX returns error 6. `Auto` falls back to FSR where DLSS is unavailable. External DLSS-to-FSR wrappers (OptiScaler `dxgi.dll`, `dlssg-to-fsr3`) are not supported and conflict with the layer's own hooks; use the built-in FSR/XeSS/MVFG paths above.
 
 The GTX 10 lighting profile is the tested default on every launch path. `Run-Pascal.cmd` and the GUI launcher's Play button both set it since 0.9.3: `LARP_AMBIENT=0.8`, `LARP_AMBIENT_ASIDE=1`, `LARP_AMBIENT_SPECULAR=0`, `LARP_AMBIENT_LIVE=<exe folder>\ambient-live.txt`, and `LARP_SKIP_PIPELINES=f22a76fcb967ee59,b58eb3ca6ee46427,f607780aa8e502d0`. Without it, interiors go dark and lamps, TVs and the phone screen blow out into glare/star flares, with white specks from the three unbuilt-structure programs (#72, #73); see `docs/indoor-glare-launcher-profile.md`. Since 0.9.6 the launcher's Game tab has a **Pascal Lighting Profile** switch: turn it Off to launch with the title's own lighting (the 0.9.0 Play look outdoors and at night) while keeping the pipeline skip (#88). Since 0.9.7 the in-game **F10** settings menu (Picture page) has a **Lighting preset** row that switches the stand-in live: `file` follows `ambient-live.txt` (default), `day / indoor` uses `ambient=6`, `night=0.9`, and `night / contrast` uses `ambient=1`, `night=0.01`; customize those two pairs with the `preset_day=<ambient>,<night>` and `preset_night=<ambient>,<night>` lines in `ambient-live.txt` (#97, #98).
 
 `LARP_FRAME_RATE` pins the rendered rate (for example `20`) so the generated frames land evenly; `LARP_FG_TURN_RESET=8` shows the real frame when the camera turns more than 8 degrees between two real frames. The pack's ambient light stand-in is tuned live in `ambient-live.txt`; its reflection estimate is off (`specular=0`) because it left black ghosts behind moving objects. `GTX10_OMBRES=far` skips distant cascade shadow draws but leaves stale shadow cells (dark rectangles), so it now defaults to `0`. `LARP_AGILITY=0` is only for a folder that has an Agility SDK `D3D12\` in it.
 
-On a card without ray tracing (every GTX 10) the layer makes the substituted ray-tracing sites miss by itself, so their passes still run and the ambient stand-in covers what the misses leave. The local-light shadow passes, which have no translation, use the `.miss.dxil` files in `shader-replace\` for the same result; keep them when you update. If night scenes go black around lights, check the log for `passed over` warnings: a missing miss form drops its pass. The shipped `ambient-live.txt` uses `ambient=6`, `night=0.9`, `calm=0.7`, `specular=0` and `scene=1`; `night=0.9` lifts the ambient stand-in at night while the local-light miss visibility is reduced (issue #30), and `scene=1` keeps the neutral fill (`neutral=2`) and that night floor at or below the scene's own slow mean light so dark scenes do not turn white/flat under the title's auto exposure (#113/#114). Raising `ambient` further only washes out the day. For deeper outdoor night shadows without restarting, switch **Lighting preset** in F10 to `night / contrast` (`ambient=1`, `night=0.01`); switch back to `day / indoor` or `file` for dark interiors. `LARP_SOFT_RT=1` instead keeps each program's BVH walk and traces it on the shader cores — the real lighting, at a large cost. Pair it with 1280x720 FSR performance, an empty `LARP_SHADER_REPLACE` folder and a cleared `cache\shaders`.
+On a card without ray tracing (every GTX 10) the layer makes the substituted ray-tracing sites miss by itself, so their passes still run and the ambient stand-in covers what the misses leave. The local-light shadow passes, which have no translation, use the `.miss.dxil` files in `shader-replace\` for the same result; keep them when you update. If night scenes go black around lights, check the log for `passed over` warnings: a missing miss form drops its pass. The shipped `ambient-live.txt` uses `ambient=6`, `neutral=2`, `night=0.9`, `calm=0.7`, `specular=0` and `scene=6`; `night=0.9` lifts the ambient stand-in at night while the local-light miss visibility is reduced (issue #30), and `scene=` keeps the neutral fill (`neutral=2`) and that night floor at or below that multiple of the scene's own slow mean light so dark scenes do not turn white/flat under the title's auto exposure (#113/#114). Since 0.9.12 the neutral fill is what reaches the diffuse resolve (`scene=6`, so it matches the old `ambient=6` level until capped at 2 in bright scenes) and the estimator is only the fallback when `neutral=0` (#120). Raising `ambient` further only washes out the day. For deeper outdoor night shadows without restarting, switch **Lighting preset** in F10 to `night / contrast` (`ambient=1`, `night=0.01`); switch back to `day / indoor` or `file` for dark interiors. Explicit F10 presets (`day / indoor`, `night / contrast`) bypass the neutral fill so their ambient/night pair is visible; `file` keeps the validated neutral fill from `ambient-live.txt`. `LARP_SOFT_RT=1` instead keeps each program's BVH walk and traces it on the shader cores — the real lighting, at a large cost. Pair it with 1280x720 FSR performance, an empty `LARP_SHADER_REPLACE` folder and a cleared `cache\shaders`.
 
 ### Native DLSS Frame Generation on RTX 20/30/40/50 (Built-in MFG-Unlocker)
 
@@ -153,7 +160,7 @@ frame_generation = 2x
 reflex = on
 ```
 
-`upscaler_mode` takes `native` (DLAA: full resolution, Series X only), `ultra quality`, `quality`, `balanced`, `performance` or `ultra performance`.
+`upscaler_mode` takes `native` (DLAA: full resolution, Series X only), `ultra quality` (0.77), `quality` (2/3), `balanced` (0.58), `performance` (0.5), `0.45`, `0.4` or `ultra performance` (1/3).
 
 FSR is also available for both upscaler and frame generator (`frame_generator = fsr`, `frame_generation = 2x`). The benchmark figures below count native rendered frames with frame generation disabled.
 
@@ -164,6 +171,8 @@ The launcher's **PC Setup** page (opened once on first start) checks the usual c
 ### Mods
 
 `.dll` and `.asi` mods in a `mods` folder beside `vodka.exe` load before the game starts (ported from LarpCity). `.asi` files beside ViceHook (`vicehook.dll`) are left to it. `LARP_MODS_DIR` adds another folder, `LARP_NO_MODS=1` turns loading off. Mods run with full access to your PC: only use ones you trust.
+
+**Multiplayer (FasterMP, formerly SixM):** the community multiplayer mod [traidy2222/FasterMP](https://github.com/traidy2222/FasterMP) works with this native DLL loader. Install its official launcher or copy both `sixm.dll` and `sixm_host.dll` into `mods\`; press `F8` for the server browser and `F9` for its console. Because this fork also uses F8/F9 for camera auto-center and the performance overlay, set `LARP_RESERVE_F8=1` and `LARP_RESERVE_F9=1` before launching with FasterMP (and `LARP_RESERVE_F7=1` if you assign F7); reserved keys pass through to the mod instead of being handled or swallowed by the runtime. Detailed install, hotkey and troubleshooting notes are in [docs/mods-and-multiplayer.md](docs/mods-and-multiplayer.md).
 
 ### Ultrawide (built-in VI-Ultrawide)
 
@@ -177,7 +186,7 @@ VODKA ships with native 1:1 raw mouse aiming, context-aware per-seat driving/boa
 
 > **In-game preset:** Set the title's in-game controller scheme (**Pause → Settings → Controls**) to **`Classic`** (the game's stock default on fresh saves) so `Shift` = Sprint, `Ctrl` = Crouch, `Space` = Jump/Handbrake, `R` = Reload, `Q` = Cover, and PC key-cap prompts match out of the box.
 
-- **Live hotkeys:** `F5` Force On-Foot toggle · `F6` cursor lock/unlock · `F7` First-Person View · `F8` cycle vehicle camera auto-center (`auto` 1.5 s / `off` / `on`) · `[` / `]` live AimSensitivity · `F9` performance HUD · `F10` settings & live Controls · `Alt+Enter` borderless fullscreen toggle.
+- **Live hotkeys:** `F5` Force On-Foot toggle (moves to `Shift+F6` when `LARP_RESERVE_F5=1`, used by the tuned profile so F5 stays with the Kerosene trainer) · `F6` cursor lock/unlock · `F7` First-Person View · `F8` cycle vehicle camera auto-center (`auto` 1.5 s / `off` / `on`) · `[` / `]` live AimSensitivity · `F9` performance HUD · `F10` settings & live Controls · `Alt+Enter` borderless fullscreen toggle.
 
 ### Post-Processing & Screen Effects
 
@@ -269,8 +278,12 @@ Scheduling, pipeline retention and long-frame diagnostics incorporate work from 
 
 ## Compatibility and contributions
 
-The GTX 10 path is verified on one card here. Other hardware — older CPUs, AMD Polaris, Intel Arc, mechanical
-drives — needs reports from people who own it. Two files say how:
+The GTX 10 path is verified on one GTX 1080 Ti here; the AVX1 legacy path was validated on an AVX2 host with
+translated images and reported working on a real Ivy Bridge-EP Xeon E5-2690 v2 + GTX 1080 Ti. Since 0.9.13 the legacy
+runtime is built for Sandy Bridge and the translator lowers F16C (verified bit-exact against native F16C across all
+VCVT* forms and rounding modes; translated images rebuilt and loaded in the live GTX 1080 Ti run), but a real Sandy
+Bridge machine report is still welcome. Other hardware - older Intel/AMD CPUs, AMD Polaris, Intel Arc, mechanical
+drives, 6-8 GB GTX 10 cards - needs reports from people who own it. Two files say how:
 
 - **[AGENTS.md](AGENTS.md)** — what a report or a port needs: build hash, CPU and AVX2, GPU and driver,
   storage, cache state, steps, redacted logs, and which validation stage the change is at.
@@ -307,7 +320,7 @@ To package a clean checkout, run the release script. For a local test build with
 .\scripts\build-release.ps1
 ```
 
-The script builds `vodka.exe` with `-C target-cpu=x86-64-v3`, builds the legacy `vodka-avx1.exe` with `-C target-cpu=ivybridge`, and bundles both with `vodka-launcher.exe`, the `tools\ivb\` translator and the replacement shaders. It writes the portable folder, ZIP, installer and checksums under `dist\`. Use `-SkipInstaller` for a portable build. This also removes any previous installer from `dist\`. Use `-TargetDir` for a dedicated Cargo output directory or `-SkipBuild` to repackage an existing compatible release build. Extract the resulting ZIP outside the checkout and follow the quick start.
+The script builds `vodka.exe` with `-C target-cpu=x86-64-v3`, builds the legacy `vodka-avx1.exe` with `-C target-cpu=sandybridge`, and bundles both with `vodka-launcher.exe`, the `tools\ivb\` translator and the replacement shaders. It writes the portable folder, ZIP, installer and checksums under `dist\`. Use `-SkipInstaller` for a portable build. This also removes any previous installer from `dist\`. Use `-TargetDir` for a dedicated Cargo output directory or `-SkipBuild` to repackage an existing compatible release build. Extract the resulting ZIP outside the checkout and follow the quick start.
 
 ## License and credits
 

@@ -63,11 +63,22 @@ dark than at noon). Without a bound they can wash out a whole night or dark
 room and leave the sky black (#113). `scene=<multiple>` (`LARP_AMBIENT_SCENE`,
 unset/`0` = off) keeps both at or below that multiple of the scene's slow mean
 light, computed on the card from the radiance cells. The shipped
-`ambient-live.txt` and `ambient-live-defaut.txt` set `scene=1`; bright scenes
+`ambient-live.txt` and `ambient-live-defaut.txt` set `scene=1` in 0.9.10; bright scenes
 keep the constants unchanged, dark scenes drop the floor with the scene. The
 neutral fill now runs in the stand-in's `NEUTRAL` pass and has its own light
 recorded as self-light, so a room lit only by it does not feed itself.
 `LARP_AMBIENT_DIAG=1` logs the path and before/after luminance every 5 s.
+
+**0.9.12 correction:** the neutral fill had been silently skipped for the
+title's diffuse resolve (its light image is a placed UAV, while the guard
+accepted only ordinary UAV views, and it checked the descriptor's unused tail
+words instead of mip/plane). Once the pass actually ran, `scene=1` made a night
+interior much too dark and blue (1× scene mean vs the old `ambient=6` estimate),
+while `scene=6` matches the old `ambient=6` brightness until the fill is capped
+at `neutral=2` in bright scenes — and it removes the estimator's colored night
+grain entirely (#120). Both shipped files now use `scene=6`. The check below
+should therefore also see `neutral fill bounded by the scene's light recorded
+(LARP_AMBIENT_SCENE)` in the log with `neutral=2` and `scene=6`.
 
 ## Check
 
