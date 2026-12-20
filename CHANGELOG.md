@@ -1,3 +1,83 @@
+## 0.9.10 - scene-relative neutral fill and night floor (fixes over-bright/flat nights)
+
+- **Ambient stand-in: bound the neutral fill and the `night` floor by the
+  scene's light** (#114 by NexelOfficial, #113). Both levels were absolute in
+  the probes' units, which the title scales by its lux compression and auto
+  exposure (~40x brighter after dark than at noon): `neutral=2` / `night=0.9`
+  that are a soft fill by day became a flat sheet or washed-out night with a
+  black sky on several GTX 1080 Ti systems. New option:
+  `LARP_AMBIENT_SCENE=<multiple>` / live `scene=` keeps each at or below that
+  multiple of the scene's slow mean visible light, measured on the card (no
+  read-back). The neutral fill is now a `NEUTRAL` pass (`neutral_scene`) that
+  also records its light as the stand-in's own (`self` takes it back so a room
+  lit only by the fill settles instead of feeding itself). With `scene` unset
+  or `0` nothing changes; the shipped `ambient-live.txt` /
+  `ambient-live-defaut.txt` set `scene=1` so the Pascal profile uses it by
+  default. Daytime/bright scenes keep the constants; dark scenes drop the
+  floor with the scene.
+- `LARP_AMBIENT_DIAG=1` (opt-in): logs every 5 s the path the resolve stand-in
+  took and luminance before/after plus `night_used`/`neutral_used`; no cost
+  when off. `ambient=` in the live file now logs once when it overrides
+  `LARP_AMBIENT`.
+- Tests: `scene_bounds_fixed_levels`, `scene_parses`,
+  `root_constants_match_the_shader`, `every_pass_compiles` (FXC compiles all
+  passes) plus the existing ambient tests pass.
+- Everything from 0.9.9/0.9.8: baseline `d3d12.dll` proxy, AVX1 legacy runtime
+  + AOT translator, F10 lighting presets, launcher lighting switch.
+
+## 0.9.9 - legacy CPU fix: baseline `d3d12.dll` mesh proxy (no BMI2 `shlx`)
+
+- **Fixed the 0.9.8 legacy-CPU crash in the bundled mesh proxy** (#108). The
+  shipped `d3d12.dll` (698,880 bytes, SHA-256 `51C8824D…7624`) had been built
+  with `/arch:AVX2` by the pack's `compiler-meshemu.ps1` default despite the README
+  saying otherwise; it executed BMI2 `shlx` at `d3d12.dll+0x26ba8` and crashed
+  with `0xC000001D` on a real Ivy Bridge Xeon E5-2690 v2 before the menu.
+  Rebuilt `meshemu/proxy` (meshemu 0.3.1-beta, same pack source commit `00422be9`)
+  with `/arch:SSE2`, no `/arch:AVX2` and no `/GL`/LTCG: `d3d12.dll` 688,128 bytes,
+  SHA-256 `9165F9726B5869F496334E1873DF17CDF16D71A892594466D987349B32D260F4`.
+  The new `tools/ivb/scan_legacy_pe.py` reports **0 BMI2 sites**; remaining
+  AVX2/FMA/LZCNT instructions are only inside MSVC CRT helpers guarded by
+  `__isa_available`, matching the Elzu GTX10 pack v0.1 proxy known to run on
+  Ivy Bridge. `meshemu-conv.exe` and `dxcompiler.dll` are unchanged
+  (`dxcompiler.dll` is byte-identical to the Elzu v0.1 pack; both have 0 BMI2).
+- Field report on 0.9.8 AVX1 + AOT (with the proxy workaround) on a Xeon
+  E5-2690 v2 + GTX 1080 Ti: native mean **22.1 fps**, heavy-draw scenes ~20 fps,
+  0.9.8 runtime + translated images stable for hours. Thanks to 2mhx (#108).
+- Still Ivy Bridge-class CPUs only (AVX1 + SSE4.2 + F16C); Sandy Bridge lacks
+  F16C and remains unsupported.
+
+## 0.9.8 - legacy CPUs without AVX2 (AVX1 / Ivy Bridge build + title-image translator)
+
+- **AVX1 runtime (`vodka-avx1.exe`)**: built with `-C target-cpu=ivybridge`
+  (AVX1 + SSE4.2 + F16C, no AVX2/FMA/BMI). It emits no `VODKA-CPU:x86-64-v3;`
+  marker, so it starts on pre-Haswell CPUs. The launcher now loads `cpu.rs`
+  and, when the configured `vodka.exe` carries the v3 marker and the CPU lacks
+  the features, automatically launches the sibling `vodka-avx1.exe`
+  (`cpu::chosen`), or reports the missing features with a pointer to the
+  translator if the legacy exe is absent. `Run-Pascal.cmd` accepts a
+  `VODKA_EXE` override; `Run-Pascal-AVX1.cmd` selects the legacy runtime.
+- **Static AOT title-image translator (`tools\ivb\`)**: the AVX1 lowerer
+  prototype shared in skuza-oss/vodka#815 (GPL-3.0-or-later), adapted for this
+  fork: no `victory.exe` dependency (BLAKE3 in Python), Python preparation
+  byte-identical to this fork's `larp-loader` prepare (imports, TLS callbacks,
+  FORCE_INTEGRITY, Ultra GI range repair), `--game-dir` / `--out-dir` CLI and
+  `make-ivb-images.cmd`. It rewrites the six Xbox Series title PE images
+  (AVX2/FMA/BMI/ADX/LZCNT/MOVBE/SSE4A/CLZERO/MONITORX/MWAITX/EVEX ->
+  Ivy Bridge AVX1+SSE4.2+F16C; 386k sites in the game executable) into
+  `victory-ivb-<hash16>.dll`; nothing proprietary is shipped.
+- **Loader support (`larp-loader`)**: `reserve_ivb_tls_scratch()` reserves TLS
+  slots 32..47 (128 bytes of TEB scratch) first thing in `main()`;
+  `load()` uses `victory-ivb-<hash16>.dll` from the cache images folder,
+  `LARP_IVB_DIR` or beside it when present, falling back to the normal
+  prepared image (`LARP_NO_IVB=1` forces the stock path).
+- Validated live on a GTX 1080 Ti (AVX2 host running the AVX1 runtime and
+  translated images): all five used `victory-ivb-*.dll` loaded via
+  `loading AOT Ivy Bridge translated module`, startup/menu in ~40 s on the
+  warm cache, world entered and rendered correctly, steady tick 30 base /
+  p10 30 (~60 shown), 0 stalls, resolve 0 failed. **Sandy Bridge (i5-2500K) is
+  not supported yet**: those CPUs lack F16C, which the title executes. See
+  `docs/legacy-avx1-cpu.md`.
+
 ## 0.9.7 - live F10 lighting presets (Day / indoor and Night / contrast)
 
 - **F10: live Lighting preset** (#97, #98). The F10 settings menu's Picture

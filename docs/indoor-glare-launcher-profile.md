@@ -55,6 +55,20 @@ preset survives a restart while `file` returns control to `ambient-live.txt`.
 Log lines: `ambient lighting preset: updated live from F10 menu` and
 `ambient lighting preset values: updated live`.
 
+## Scene-relative fill and night floor (0.9.10)
+
+`neutral=2` and `night=0.9` are levels in the probes' units, which the title
+multiplies by its lux compression and auto exposure (about 40x brighter after
+dark than at noon). Without a bound they can wash out a whole night or dark
+room and leave the sky black (#113). `scene=<multiple>` (`LARP_AMBIENT_SCENE`,
+unset/`0` = off) keeps both at or below that multiple of the scene's slow mean
+light, computed on the card from the radiance cells. The shipped
+`ambient-live.txt` and `ambient-live-defaut.txt` set `scene=1`; bright scenes
+keep the constants unchanged, dark scenes drop the floor with the scene. The
+neutral fill now runs in the stand-in's `NEUTRAL` pass and has its own light
+recorded as self-light, so a room lit only by it does not feed itself.
+`LARP_AMBIENT_DIAG=1` logs the path and before/after luminance every 5 s.
+
 ## Check
 
 - Launch through the launcher's Play button on a GTX 10 card. The log must have no `reflections' miss program left out` line, the 5-second `stand-in: ...` line must show `ran` above 0, and none of the three hashes above may log `runs with its walks`.

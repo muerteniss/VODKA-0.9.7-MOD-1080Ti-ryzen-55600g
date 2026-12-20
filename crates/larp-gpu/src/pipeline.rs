@@ -1047,7 +1047,7 @@ pub(crate) fn set_live_skips(value: &str) {
 fn skipped_shader(shaders: &[Arc<Shader>]) -> Option<&str> {
     static HASHES: OnceLock<Vec<String>> = OnceLock::new();
     let hashes = HASHES.get_or_init(|| {
-        let value = String::new();
+        let value = std::env::var("LARP_SKIP_PIPELINES").unwrap_or_default();
         let mut hashes = parse_skip_hashes(&value);
         // Pack GTX10 port: vodka has no leave-out of its own, so the pack's
         // `LARP_LEAVE_OUT` list (the heaviest mesh programs: trees, trails and

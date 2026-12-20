@@ -46,6 +46,16 @@
 //! colour alike. It follows only direct, nonempty diffuse resolves, requires
 //! the existing stand-in to be enabled, and does not read depth or UI pixels.
 //!
+//! `LARP_AMBIENT_SCENE=<multiple>` (live `scene=`; unset or `0`: off, as
+//! before) bounds the two light levels that are otherwise absolute, the
+//! neutral fill and the `night` floor, by that multiple of the scene's slow
+//! mean light (what the visible surfaces send out, averaged over a second or
+//! two; [`scene`]). Both are in the probes' own units, which the title then
+//! scales by its lux compression and its auto exposure: a constant that is a
+//! soft fill at noon is a white sheet at night ([`scene`] has the numbers).
+//! `LARP_AMBIENT_DIAG=1` logs, every 5 s, what the resolve's stand-in did and
+//! what the light image held before and after it ([`diag_on`]).
+//!
 //! `LARP_AMBIENT_SHADE=<strength>,<radius in metres>` sets the creases.
 //! `LARP_AMBIENT_ONCE=1`: one bounce of the title's own light, without the
 //! stand-in's light coming back to it ([`once`]).
@@ -259,7 +269,7 @@ pub(crate) fn on(role: Role) -> bool {
 /// changes (a thread of ours looks every half second), its `key=value` lines
 /// setting the stand-in while the title runs: `ambient` (as `LARP_AMBIENT`;
 /// `0`: off), `once`, `chroma` (`1`: on), `air`, `specular`, `hue`, `self`,
-/// `calm`, `knee`, `least`, `most`, `night` (as their variables). For trying
+/// `calm`, `knee`, `least`, `most`, `night`, `scene` (as their variables). For trying
 /// settings without a restart.
 fn watch_live() {
     static STARTED: std::sync::Once = std::sync::Once::new();
@@ -283,7 +293,22 @@ fn watch_live() {
                             let Some((key, value)) = line.split_once('=') else { continue };
                             let value = value.trim();
                             match key.trim() {
-                                "ambient" => set_live(value),
+                                "ambient" => {
+                                    // The file wins over the variable from here on: say so once,
+                                    // since a launcher's LARP_AMBIENT then no longer counts.
+                                    static TOLD: std::sync::Once = std::sync::Once::new();
+                                    let env = std::env::var("LARP_AMBIENT").unwrap_or_default();
+                                    if parse(&env) != parse(value) {
+                                        TOLD.call_once(|| {
+                                            tracing::warn!(
+                                                file = value,
+                                                variable = %env,
+                                                "ambient= in LARP_AMBIENT_LIVE overrides LARP_AMBIENT"
+                                            );
+                                        });
+                                    }
+                                    set_live(value);
+                                }
                                 "once" => set_once_live(value == "1"),
                                 "air" => set_air_live(value),
                                 "specular" => set_specular_live(value),
@@ -295,6 +320,7 @@ fn watch_live() {
                                 "night" => set_night_live(value),
                                 "preset_day" => set_live_preset_pair(&PRESET_DAY, value, "day / indoor"),
                                 "preset_night" => set_live_preset_pair(&PRESET_NIGHT, value, "night / contrast"),
+                                "scene" => set_scene_live(value),
                                 "evsoft" => crate::planes::set_exposure_soft_live(value),
                                 "least" | "most" => set_bound_live(key.trim(), value),
                                 "neutral" => set_neutral_live(value),
@@ -713,6 +739,53 @@ pub(crate) fn set_night_live(spec: &str) {
     tracing::info!(val, "the raise's own floor at night: updated live");
 }
 
+/// `LARP_AMBIENT_SCENE=<multiple>` (`0`, the default: off; live `scene=`):
+/// the neutral fill (`neutral=`) and the `night` floor are each kept at or
+/// under that multiple of the scene's slow mean light (the luminance of what
+/// the visible surfaces send out, `SCENE_AT` in the shader, a slower mean
+/// than the `knee`'s), on the card, with no read-back.
+///
+/// Why: both were absolute levels in the probes' units, and the title shows
+/// that light times its lux compression `L` and its auto exposure. From the
+/// phone measurements (`docs/phone-daylight-regression.md`) `L * exposure` is
+/// 256 * 1.97e-4 = 0.050 at noon and 10.7 * 0.205 = 2.19 in the evening: the
+/// same `neutral=2` (or `night=0.9`) is shown some 40 times brighter after
+/// dark, a soft fill by day and a white sheet at night (reported on a GTX
+/// 1080 Ti: any `ambient` above 0, even 0.000001, turned night white and
+/// `ambient=0` alone fixed it, as only the switch, not the share, reaches the
+/// neutral pass). The scene's mean is
+/// what the title's exposure follows, so a level bounded by it shows at about
+/// the same brightness at any hour and in dark rooms by day. With the bound
+/// above the constant (bright scenes) nothing changes.
+///
+/// The fill's own light sent back is taken off as the raise's is (`self`):
+/// a room lit by nothing but the fill settles dark instead of feeding itself.
+fn scene_cell() -> &'static AtomicU32 {
+    static SET: OnceLock<AtomicU32> = OnceLock::new();
+    SET.get_or_init(|| AtomicU32::new(parse_factor(&std::env::var("LARP_AMBIENT_SCENE").unwrap_or_default(), 0.0, 1.0e3).to_bits()))
+}
+
+fn scene() -> f32 {
+    f32::from_bits(scene_cell().load(AtomicOrdering::Relaxed))
+}
+
+fn set_scene_live(spec: &str) {
+    let val = parse_factor(spec, 0.0, 1.0e3);
+    scene_cell().store(val.to_bits(), AtomicOrdering::Relaxed);
+    tracing::info!(val, "neutral fill and night floor bounded by the scene's light: updated live");
+}
+
+/// A fixed level (`neutral`, `night`) as the shader gives it: at most
+/// `scene` times the scene's mean light `mean`, or the level as it was with
+/// `scene` off. A mean that is not a finite number counts as none.
+fn scene_bounded(level: f32, scene: f32, mean: f32) -> f32 {
+    if scene <= 0.0 {
+        return level;
+    }
+    let mean = if mean.is_finite() { mean.max(0.0) } else { 0.0 };
+    level.min(scene * mean)
+}
+
 /// Strength and radius of the creases' shade.
 fn shade() -> [f32; 2] {
     static SET: OnceLock<[f32; 2]> = OnceLock::new();
@@ -729,7 +802,7 @@ fn shade() -> [f32; 2] {
 }
 
 const SOURCE: &str = r#"
-#define RS "RootConstants(num32BitConstants=19, b0), DescriptorTable(SRV(t0, flags=DESCRIPTORS_VOLATILE)), DescriptorTable(UAV(u0)), UAV(u1), UAV(u2)"
+#define RS "RootConstants(num32BitConstants=21, b0), DescriptorTable(SRV(t0, flags=DESCRIPTORS_VOLATILE)), DescriptorTable(UAV(u0)), UAV(u1), UAV(u2)"
 #define CX 64
 #define CY 36
 #define CELLS (CX * CY)
@@ -744,6 +817,10 @@ cbuffer Set : register(b0) {
     float hue; float self_k;
     float calm; float knee;
     float night;
+    // The neutral fill's and the night floor's bound, in multiples of the
+    // scene's slow mean (`scene`; 0: off), and which of the diagnostic probe's
+    // slots a probe writes (0 before the stand-in, 1 after).
+    float scene; uint probe_slot;
 };
 Texture2D<float> depth : register(t0);
 // Cells: the light they send out (then, at CELLS, the slow mean), from
@@ -751,6 +828,10 @@ Texture2D<float> depth : register(t0);
 // light at each of the 25 places of a cell the keep reads (x) and the light
 // the raise left there (yzw; all 0: never written).
 #define SHARES (2 * CELLS + 1)
+// After the shares: the scene's slower mean (`scene`), a second or two of
+// frames, near the pace of the title's own auto exposure.
+#define SCENE_AT (SHARES + 25 * CELLS)
+#define SCENE_FOLLOW 0.02
 RWStructuredBuffer<float4> cells : register(u1);
 // Three a point: red, green and blue, each a mean and a direction.
 RWStructuredBuffer<float4> points : register(u2);
@@ -763,6 +844,20 @@ float lit_share() {
     float m = dot(max(cells[CELLS].rgb, 0.0), LUMA);
     m = isnan(m) || isinf(m) ? 0.0 : m;
     return knee > 0.0 ? knee / (knee + m) : 1.0;
+}
+
+// The scene's slow mean light, as a luminance (0 before any was kept, or
+// not a number).
+float scene_light() {
+    float4 s = cells[SCENE_AT];
+    float m = dot(max(s.rgb, 0.0), LUMA);
+    return s.a > 0.0 && !isnan(m) && !isinf(m) ? m : 0.0;
+}
+
+// A fixed level (`neutral`, `night`) bounded by the scene (`scene`): no more
+// than `scene` times its slow mean light. As `scene_bounded` in ambient.rs.
+float scene_bounded(float fixed_level) {
+    return scene > 0.0 ? min(fixed_level, scene * scene_light()) : fixed_level;
 }
 
 // The point seen at a texel, in metres from the eye (x right, y up, z away).
@@ -811,6 +906,9 @@ void mean() {
     float4 was = cells[CELLS];
     float3 now = sum / CELLS;
     cells[CELLS] = float4(was.a > 0.0 ? lerp(was.rgb, now, follow) : now, 1.0);
+    float4 slow = cells[SCENE_AT];
+    bool held = slow.a > 0.0 && !any(isnan(slow.rgb)) && !any(isinf(slow.rgb));
+    cells[SCENE_AT] = float4(held ? lerp(max(slow.rgb, 0.0), now, SCENE_FOLLOW) : now, 1.0);
 }
 #endif
 
@@ -989,7 +1087,7 @@ void bound_light(uint3 at : SV_DispatchThreadID) {
 }
 #endif
 
-#ifdef RAISE
+#if defined(RAISE) || defined(NEUTRAL) || defined(PROBE)
 RWTexture2D<uint> light : register(u0);
 float3 unpack(uint v) {
     return float3(v & 511, (v >> 9) & 511, (v >> 18) & 511) * exp2(float(v >> 27) - 24.0);
@@ -1003,6 +1101,22 @@ uint pack(float3 c) {
     uint3 m = min(uint3(c * scale + 0.5), 511u);
     return m.r | (m.g << 9) | (m.b << 18) | (uint(e) << 27);
 }
+
+// At the places the next keep reads, the share of the light that is the
+// title's own (`once`) and the light left there (`self_k`).
+void note_own(int2 p, float2 size, float3 was, float3 now) {
+    float2 gc = (float2(p) + 0.5) / size * float2(CX, CY);
+    uint2 cell = min(uint2(gc), uint2(CX - 1, CY - 1));
+    uint2 k = min(uint2((gc - float2(cell)) * 5.0), uint2(4, 4));
+    uint2 q = uint2((float2(cell) + (float2(k) + 0.5) / 5.0) * size / float2(CX, CY));
+    if (q.x == uint(p.x) && q.y == uint(p.y)) {
+        float share = dot(was, LUMA) / max(dot(now, LUMA), 1e-6);
+        cells[SHARES + (cell.y * CX + cell.x) * 25 + k.y * 5 + k.x] = float4(share, now);
+    }
+}
+#endif
+
+#ifdef RAISE
 [RootSignature(RS)]
 [numthreads(8, 8, 1)]
 void raise(uint3 at : SV_DispatchThreadID) {
@@ -1098,34 +1212,86 @@ void raise(uint3 at : SV_DispatchThreadID) {
     // A floor of its own, not from the screen (`night`): a place outdoors at
     // night that nothing on the screen lights was left black (7/12, by the
     // canal behind Jason's house). Faintly cool, as moonlight; shaded in the
-    // creases. By day the title's light is far above it.
-    if (night > 0.0) now = max(now, float3(0.937, 1.012, 1.065) * night * open);
+    // creases. By day the title's light is far above it. In the probes'
+    // units, which the title shows ~40x brighter after dark than at noon: kept
+    // under the scene's own light (`scene`) when that is asked for.
+    float night_floor = scene_bounded(night);
+    if (night_floor > 0.0) now = max(now, float3(0.937, 1.012, 1.065) * night_floor * open);
     light[p] = pack(now);
-    {
-        // At the places the next keep reads, the share of the light that is
-        // the title's own (`once`) and the light left there (`self_k`).
-        float2 gc = (float2(p) + 0.5) / size * float2(CX, CY);
-        uint2 cell = min(uint2(gc), uint2(CX - 1, CY - 1));
-        uint2 k = min(uint2((gc - float2(cell)) * 5.0), uint2(4, 4));
-        uint2 q = uint2((float2(cell) + (float2(k) + 0.5) / 5.0) * size / float2(CX, CY));
-        if (q.x == uint(p.x) && q.y == uint(p.y)) {
-            float share = dot(was, LUMA) / max(dot(now, LUMA), 1e-6);
-            cells[SHARES + (cell.y * CX + cell.x) * 25 + k.y * 5 + k.x] = float4(share, now);
+    note_own(p, size, was, now);
+}
+#endif
+
+#ifdef NEUTRAL
+// The neutral fill (`LARP_PROBE_NEUTRAL`, `constant` here) bounded by the
+// scene (`scene`): the same flat, faintly warm light everywhere, no brighter
+// than `scene` times the scene's slow mean. Its light is noted as the
+// stand-in's own (share 0), so the keep takes it back off (`self_k`) and a
+// room lit by the fill alone does not feed itself.
+[RootSignature(RS)]
+[numthreads(8, 8, 1)]
+void neutral_scene(uint3 at : SV_DispatchThreadID) {
+    if (at.x >= width || at.y >= height) return;
+    float3 now = float3(1.0, 0.98, 0.94) * scene_bounded(constant);
+    now = any(isnan(now)) || any(isinf(now)) ? 0.0 : max(now, 0.0);
+    light[at.xy] = pack(now);
+    note_own(int2(at.xy), float2(width, height), float3(0.0, 0.0, 0.0), now);
+}
+#endif
+
+#ifdef PROBE
+// Diagnostics (`LARP_AMBIENT_DIAG=1`): 64 texels of the light image on an
+// 8x8 grid, their mean and top luminance and how many were not a number or
+// infinite, into slot `probe_slot` of a buffer the CPU maps (bound in the
+// points' place); slot 2 the scene's slow mean (rgb, luminance), slot 3 the
+// fast one (rgb) and a count of probes.
+groupshared float probe_sum[64];
+groupshared float probe_top[64];
+groupshared float probe_bad[64];
+[RootSignature(RS)]
+[numthreads(8, 8, 1)]
+void probe(uint3 at : SV_GroupThreadID, uint li : SV_GroupIndex) {
+    uint2 q = uint2((float2(at.xy) + 0.5) / 8.0 * float2(width, height));
+    float3 c = unpack(light[min(q, uint2(width, height) - 1)]);
+    bool bad = any(isnan(c)) || any(isinf(c));
+    float l = bad ? 0.0 : dot(max(c, 0.0), LUMA);
+    probe_sum[li] = l;
+    probe_top[li] = l;
+    probe_bad[li] = bad ? 1.0 : 0.0;
+    GroupMemoryBarrierWithGroupSync();
+    for (uint span = 32; span > 0; span >>= 1) {
+        if (li < span) {
+            probe_sum[li] += probe_sum[li + span];
+            probe_top[li] = max(probe_top[li], probe_top[li + span]);
+            probe_bad[li] += probe_bad[li + span];
         }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (li == 0) {
+        points[min(probe_slot, 1u)] = float4(probe_sum[0] / 64.0, probe_top[0], probe_bad[0], 64.0);
+        float4 slow = cells[SCENE_AT];
+        points[2] = float4(slow.rgb, scene_light());
+        float4 fast = cells[CELLS];
+        points[3] = float4(fast.rgb, points[3].w + 1.0);
     }
 }
 #endif
 "#;
 
 /// The passes' root constants (the `Set` cbuffer of [`SOURCE`]), and the
-/// places in them of the band's top and floor (`most`, `least`).
-const WORDS: usize = 19;
+/// places in them of the band's top and floor (`most`, `least`), of the
+/// scene's bound (`scene`) and of the diagnostic probe's slot.
+const WORDS: usize = 21;
 const MOST: usize = 9;
 const LEAST: usize = 13;
+const SCENE: usize = 19;
+const PROBE_SLOT: usize = 20;
 
 /// Bytes of the cells' buffer and of the points'.
 const CELLS: u64 = 64 * 36;
-const CELL_BYTES: u64 = (2 * CELLS + 1 + 25 * CELLS) * 16;
+/// The cells, their mean, the places they are, the shares, the scene's slow
+/// mean (`SCENE_AT`).
+const CELL_BYTES: u64 = (2 * CELLS + 1 + 25 * CELLS + 1) * 16;
 const POINT_BYTES: u64 = 160 * 90 * 48;
 
 struct Pass {
@@ -1139,6 +1305,10 @@ struct Pass {
     reflect: ID3D12PipelineState,
     /// `None`: it did not compile (the others stand all the same).
     bound: Option<ID3D12PipelineState>,
+    /// The neutral fill bounded by the scene (`scene`); `None` as `bound`.
+    neutral: Option<ID3D12PipelineState>,
+    /// The diagnostic probe (`LARP_AMBIENT_DIAG`); `None` as `bound`.
+    probe: Option<ID3D12PipelineState>,
     cells: ID3D12Resource,
     points: ID3D12Resource,
 }
@@ -1174,6 +1344,12 @@ fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -
     let bound = pipeline("BOUND", s!("bound_light"))
         .inspect_err(|e| tracing::warn!(error = %e, "no stand-in for reflections without the scene's depth"))
         .ok();
+    let neutral = pipeline("NEUTRAL", s!("neutral_scene"))
+        .inspect_err(|e| tracing::warn!(error = %e, "no neutral fill bounded by the scene (LARP_AMBIENT_SCENE)"))
+        .ok();
+    let probe = pipeline("PROBE", s!("probe"))
+        .inspect_err(|e| tracing::warn!(error = %e, "no diagnostic probe of the stand-in (LARP_AMBIENT_DIAG)"))
+        .ok();
     let made = |bytes| buffer(bytes).ok_or_else(windows::core::Error::empty);
     Ok(Pass {
         root: root.ok_or_else(windows::core::Error::empty)?,
@@ -1185,6 +1361,8 @@ fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -
         air,
         reflect,
         bound,
+        neutral,
+        probe,
         cells: made(CELL_BYTES)?,
         points: made(POINT_BYTES)?,
     })
@@ -1348,6 +1526,16 @@ pub(crate) fn neutral_after(list: &HostList, role: Role, desc: &D3D12_RESOURCE_D
     if builder_runs() {
         return false;
     }
+    let size = [desc.Width as u32, desc.Height];
+    let scene = scene();
+    if scene > 0.0 {
+        return neutral_scene(list, level, scene, size, image);
+    }
+    // The fill as it was: an absolute level, whatever the hour (`scene` off).
+    let probed = if diag_on() { pass() } else { None };
+    if let Some(main) = probed {
+        probe(list, main, image, size, 0);
+    }
     static PASS: OnceLock<Option<NeutralPass>> = OnceLock::new();
     let Some(pass) = PASS.get_or_init(|| {
         make_neutral(&host()?.device)
@@ -1367,9 +1555,210 @@ pub(crate) fn neutral_after(list: &HostList, role: Role, desc: &D3D12_RESOURCE_D
         l.Dispatch((desc.Width as u32).div_ceil(8), desc.Height.div_ceil(8), 1);
         uav_barrier(l);
     }
+    if let Some(main) = probed {
+        probe(list, main, image, size, 1);
+    }
     static SAID: std::sync::Once = std::sync::Once::new();
     SAID.call_once(|| tracing::info!(level, "neutral probe replacement recorded (LARP_PROBE_NEUTRAL)"));
+    diag_note(Path::NeutralFixed);
     true
+}
+
+/// The neutral fill bounded by the scene (`scene` > 0): in the stand-in's
+/// own passes, which hold the scene's mean. False (the title's light stays,
+/// and the raise is asked next, which waits as well) until a frame's light
+/// was kept or while the passes are being made.
+fn neutral_scene(list: &HostList, level: f32, scene: f32, size: [u32; 2], image: D3D12_GPU_DESCRIPTOR_HANDLE) -> bool {
+    use std::sync::atomic::Ordering;
+    // (Counted as waiting by `after`, which is asked next.)
+    if !KEPT.load(Ordering::Relaxed) {
+        return false;
+    }
+    let Some(pass) = pass() else {
+        return false;
+    };
+    let Some(neutral) = &pass.neutral else {
+        return false;
+    };
+    probe(list, pass, image, size, 0);
+    list.keep(&pass.cells);
+    list.keep(&pass.points);
+    let mut words = [0u32; WORDS];
+    words[1] = level.to_bits();
+    words[6] = size[0];
+    words[7] = size[1];
+    words[SCENE] = scene.to_bits();
+    let l = &list.list;
+    // SAFETY: an open list with the heap of the view set; the title's program
+    // has just written the image through this view, so its texture is in the
+    // state the view needs; the pass reads no depth (the table is given the
+    // image's view, as `without_depth` does); buffers the list keeps.
+    unsafe {
+        uav_barrier(l);
+        l.SetComputeRootSignature(&pass.root);
+        l.SetComputeRoot32BitConstants(0, WORDS as u32, words.as_ptr().cast(), 0);
+        l.SetComputeRootDescriptorTable(1, image);
+        l.SetComputeRootDescriptorTable(2, image);
+        l.SetComputeRootUnorderedAccessView(3, pass.cells.GetGPUVirtualAddress());
+        l.SetComputeRootUnorderedAccessView(4, pass.points.GetGPUVirtualAddress());
+        l.SetPipelineState(neutral);
+        l.Dispatch(size[0].div_ceil(8), size[1].div_ceil(8), 1);
+        uav_barrier(l);
+    }
+    probe(list, pass, image, size, 1);
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| tracing::info!(level, scene, "neutral fill bounded by the scene's light recorded (LARP_AMBIENT_SCENE)"));
+    diag_note(Path::NeutralScene);
+    true
+}
+
+/// `LARP_AMBIENT_DIAG=1` (off by default): every 5 s an info line says
+/// which path the resolve's stand-in took (fixed fill, bounded fill, raise,
+/// waiting) and what 64 texels of the light image held right before and
+/// right after it (mean and top luminance, texels not a number), with the
+/// scene's means and the levels the shader worked out. Two one-group
+/// dispatches per resolve write 64 bytes to a buffer in system memory the
+/// CPU maps: no copy, no wait; the line reads what the card last wrote.
+fn diag_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("LARP_AMBIENT_DIAG").is_some_and(|v| v == "1");
+        if on {
+            tracing::info!(
+                variable = %std::env::var("LARP_AMBIENT").unwrap_or_default(),
+                parsed = ?set(),
+                "ambient diagnostics on (LARP_AMBIENT_DIAG=1)"
+            );
+        }
+        on
+    })
+}
+
+struct Diag {
+    buffer: ID3D12Resource,
+    data: *const f32,
+}
+// SAFETY: the buffer is free-threaded; the mapping lives as long as it and is
+// only read, a float at a time.
+unsafe impl Send for Diag {}
+// SAFETY: as above.
+unsafe impl Sync for Diag {}
+
+fn diag() -> Option<&'static Diag> {
+    static DIAG: OnceLock<Option<Diag>> = OnceLock::new();
+    DIAG.get_or_init(|| {
+        if !diag_on() {
+            return None;
+        }
+        let made = host().and_then(|h| h.shared_buffer(crate::hostmem::Pool::Bind, 64));
+        if made.is_none() {
+            tracing::warn!("ambient diagnostics: no buffer the CPU maps; probes left out");
+        }
+        made.map(|(buffer, data)| Diag { buffer, data: data.cast_const().cast() })
+    })
+    .as_ref()
+}
+
+/// The 8x8 probe of the light image into slot `slot` (0 before, 1 after) of
+/// the diagnostic buffer ([`diag_on`]). Replaces the list's compute root
+/// signature and pipeline when it records.
+fn probe(list: &HostList, pass: &Pass, image: D3D12_GPU_DESCRIPTOR_HANDLE, size: [u32; 2], slot: u32) {
+    let (Some(diag), Some(pso)) = (diag(), pass.probe.as_ref()) else {
+        return;
+    };
+    list.keep(&pass.cells);
+    list.keep(&diag.buffer);
+    let mut words = [0u32; WORDS];
+    words[6] = size[0];
+    words[7] = size[1];
+    words[PROBE_SLOT] = slot;
+    let l = &list.list;
+    // SAFETY: as `neutral_scene`: the image's view in the heap set, no depth
+    // read, buffers the list keeps (the diagnostic one in the points' place).
+    unsafe {
+        uav_barrier(l);
+        l.SetComputeRootSignature(&pass.root);
+        l.SetComputeRoot32BitConstants(0, WORDS as u32, words.as_ptr().cast(), 0);
+        l.SetComputeRootDescriptorTable(1, image);
+        l.SetComputeRootDescriptorTable(2, image);
+        l.SetComputeRootUnorderedAccessView(3, pass.cells.GetGPUVirtualAddress());
+        l.SetComputeRootUnorderedAccessView(4, diag.buffer.GetGPUVirtualAddress());
+        l.SetPipelineState(pso);
+        l.Dispatch(1, 1, 1);
+        uav_barrier(l);
+    }
+}
+
+/// Which path the resolve's stand-in took, counted for [`diag_note`]'s line.
+#[derive(Clone, Copy)]
+enum Path {
+    /// `neutral=` as an absolute level (`scene` off).
+    NeutralFixed,
+    /// `neutral=` bounded by the scene.
+    NeutralScene,
+    /// The estimate's raise (`neutral` off).
+    Raise,
+    /// Nothing yet: no frame's light kept, or the passes not made.
+    NotReady,
+}
+
+static DIAG_PATHS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+fn diag_note(path: Path) {
+    if !diag_on() {
+        return;
+    }
+    DIAG_PATHS[path as usize].fetch_add(1, AtomicOrdering::Relaxed);
+    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    let now = std::time::Instant::now();
+    {
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        match *last {
+            Some(at) if now.duration_since(at).as_secs() < 5 => return,
+            _ => *last = Some(now),
+        }
+    }
+    let [fixed, bounded, raise, waiting] = [0, 1, 2, 3].map(|i| DIAG_PATHS[i].swap(0, AtomicOrdering::Relaxed));
+    let mut v = [0f32; 16];
+    if let Some(diag) = diag() {
+        for (i, to) in v.iter_mut().enumerate() {
+            // SAFETY: 16 floats of the mapped buffer of 64 bytes; the card may
+            // be writing them, so each is read on its own and may be a frame old.
+            *to = unsafe { diag.data.add(i).read_volatile() };
+        }
+    }
+    let scene_mean = v[11];
+    let neutral = neutral_level().unwrap_or(0.0);
+    let suspect = |x: f32| !x.is_finite() || x > 64.0;
+    tracing::info!(
+        set = ?set(),
+        neutral,
+        scene = scene(),
+        night = night(),
+        fixed,
+        bounded,
+        raise,
+        waiting,
+        before_mean = v[0],
+        before_top = v[1],
+        before_bad = v[2],
+        after_mean = v[4],
+        after_top = v[5],
+        after_bad = v[6],
+        scene_mean,
+        fast_mean = dot_luma([v[12], v[13], v[14]]),
+        neutral_used = scene_bounded(neutral, scene(), scene_mean),
+        night_used = scene_bounded(night(), scene(), scene_mean),
+        probes = v[15],
+        "ambient diag over 5 s (luminance in the probes' units; *_bad: texels not a number)"
+    );
+    if suspect(v[5]) || v[2] + v[6] > 0.0 {
+        tracing::warn!(after_top = v[5], before_bad = v[2], after_bad = v[6], "ambient diag: light image out of range after the stand-in");
+    }
+}
+
+fn dot_luma(c: [f32; 3]) -> f32 {
+    0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
 }
 
 /// Whether the light of a frame has been kept: the estimate has something
@@ -1647,6 +2036,9 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
         if role == Role::Miss {
             note_miss(MissNote::NotReady);
         }
+        if role == Role::Resolve {
+            diag_note(Path::NotReady);
+        }
         return false;
     }
     if role == Role::Air && (constant > 0.0 || air() == 0.0) {
@@ -1682,6 +2074,7 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
     words[16] = calm().to_bits();
     words[17] = knee().to_bits();
     words[18] = night().to_bits();
+    words[SCENE] = scene().to_bits();
     let l = &list.list;
     // SAFETY: an open list with the heap of the views set; the title's
     // program has just used both views, so their textures are in the states
@@ -1713,7 +2106,21 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
                     GATHERED.store(true, Ordering::Relaxed);
                     gathered_for(views, false);
                 }
+                // What the title's resolve left, before the raise
+                // (diagnostics only): the probe resets the root arguments, so
+                // the raise's are set again.
+                if diag_on() {
+                    probe(list, pass, views.image, views.size, 0);
+                    l.SetComputeRootSignature(&pass.root);
+                    l.SetComputeRoot32BitConstants(0, WORDS as u32, words.as_ptr().cast(), 0);
+                    l.SetComputeRootDescriptorTable(1, views.depth);
+                    l.SetComputeRootDescriptorTable(2, views.image);
+                    l.SetComputeRootUnorderedAccessView(3, pass.cells.GetGPUVirtualAddress());
+                    l.SetComputeRootUnorderedAccessView(4, pass.points.GetGPUVirtualAddress());
+                }
                 run(&pass.raise, views.size[0].div_ceil(8), views.size[1].div_ceil(8), 1);
+                probe(list, pass, views.image, views.size, 1);
+                diag_note(Path::Raise);
             }
             Role::Miss => {
                 // The points afresh, from this frame's depth: the diffuse
@@ -1735,7 +2142,78 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_preset_pair;
+    use super::*;
+
+    /// Every pass of [`SOURCE`] and the fixed neutral pass compile with the
+    /// system's compiler, as `make` and `make_neutral` ask for them.
+    #[test]
+    fn every_pass_compiles() {
+        let entries = [
+            ("KEEP", s!("keep")),
+            ("KEEP", s!("mean")),
+            ("PLACE", s!("place")),
+            ("GATHER", s!("gather")),
+            ("RAISE", s!("raise")),
+            ("AIR", s!("clear_air")),
+            ("REFLECT", s!("reflect_light")),
+            ("BOUND", s!("bound_light")),
+            ("NEUTRAL", s!("neutral_scene")),
+            ("PROBE", s!("probe")),
+        ];
+        for (part, entry) in entries {
+            let code = crate::host::compile(&format!("#define {part}\n{SOURCE}"), entry, s!("cs_5_1"));
+            // SAFETY: the names are static, NUL-terminated literals.
+            assert!(code.is_ok(), "{part} {} did not compile", unsafe { entry.to_string() }.unwrap_or_default());
+        }
+        assert!(crate::host::compile(NEUTRAL_SOURCE, s!("neutral"), s!("cs_5_1")).is_ok());
+    }
+
+    /// The root constants the passes are given fill the cbuffer exactly.
+    #[test]
+    fn root_constants_match_the_shader() {
+        assert!(SOURCE.contains(&format!("num32BitConstants={WORDS}")));
+        assert_eq!((SCENE, PROBE_SLOT), (WORDS - 2, WORDS - 1));
+    }
+
+    /// Off (`scene` 0) the level is as before; on, it is never above the
+    /// scene's light times `scene`, and a mean that is not a number is none.
+    #[test]
+    fn scene_bounds_fixed_levels() {
+        // Off: unchanged, whatever the mean.
+        assert_eq!(scene_bounded(2.0, 0.0, 0.0), 2.0);
+        assert_eq!(scene_bounded(0.9, 0.0, f32::NAN), 0.9);
+        // Bright scene: the bound is above the level, nothing changes.
+        assert_eq!(scene_bounded(2.0, 1.0, 3.6), 2.0);
+        // Dark scene: the level follows the scene.
+        assert!((scene_bounded(2.0, 1.0, 0.08) - 0.08).abs() < 1e-6);
+        assert!((scene_bounded(0.9, 4.0, 0.05) - 0.2).abs() < 1e-6);
+        // Nothing kept, or garbage: no fill rather than a white one.
+        assert_eq!(scene_bounded(2.0, 1.0, 0.0), 0.0);
+        assert_eq!(scene_bounded(2.0, 1.0, f32::NAN), 0.0);
+        assert_eq!(scene_bounded(2.0, 1.0, f32::INFINITY), 0.0);
+        assert_eq!(scene_bounded(2.0, 1.0, -1.0), 0.0);
+    }
+
+    /// Any share above 0, however small, switches the stand-in on; 0 and
+    /// what is not a number switch it off. With `neutral=` set the share
+    /// never reaches the fill: why 0.000001 is as white as 0.8.
+    #[test]
+    fn a_tiny_share_is_on() {
+        assert_eq!(parse("0"), Set::Off);
+        assert_eq!(parse(""), Set::Off);
+        assert_eq!(parse("-1"), Set::Off);
+        assert_eq!(parse("0.000001"), Set::Estimate(0.000001));
+        assert_eq!(parse("0.1"), Set::Estimate(0.1));
+    }
+
+    /// `scene=` reads as the other live factors do.
+    #[test]
+    fn scene_parses() {
+        assert_eq!(parse_factor("", 0.0, 1.0e3), 0.0);
+        assert_eq!(parse_factor("1", 0.0, 1.0e3), 1.0);
+        assert_eq!(parse_factor("nan", 0.0, 1.0e3), 0.0);
+        assert_eq!(parse_factor("-2", 0.0, 1.0e3), 0.0);
+    }
 
     #[test]
     fn lighting_preset_pairs_parse() {
@@ -1749,4 +2227,3 @@ mod tests {
         assert_eq!(parse_preset_pair("x,1"), None);
     }
 }
-
