@@ -271,6 +271,15 @@ pub(crate) fn on(role: Role) -> bool {
 /// `0`: off), `once`, `chroma` (`1`: on), `air`, `specular`, `hue`, `self`,
 /// `calm`, `knee`, `least`, `most`, `night`, `scene` (as their variables). For trying
 /// settings without a restart.
+/// The trimmed value of an explicit `skip=` line in `ambient-live.txt`, if present.
+fn live_skip_line(text: &str) -> Option<&str> {
+    text.lines().find_map(|line| {
+        line.split_once('=')
+            .filter(|(key, _)| key.trim() == "skip")
+            .map(|(_, value)| value.trim())
+    })
+}
+
 fn watch_live() {
     static STARTED: std::sync::Once = std::sync::Once::new();
     STARTED.call_once(|| {
@@ -280,15 +289,20 @@ fn watch_live() {
         let path = std::path::PathBuf::from(path);
         let made = std::thread::Builder::new().name("larp-ambient-live".into()).spawn(move || {
             let mut seen = None;
+            let mut live_skip_was_set = false;
             loop {
                 let stamp = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
                 if stamp.is_some() && stamp != seen {
                     seen = stamp;
                     if let Ok(text) = std::fs::read_to_string(&path) {
-                        // `skip=<hash>,...`: programs dropped while the title runs (test builds);
-                        // no such line clears them.
-                        let skip = text.lines().find_map(|l| l.split_once('=').filter(|(k, _)| k.trim() == "skip"));
-                        crate::pipeline::set_live_skips(skip.map_or("", |(_, v)| v.trim()));
+                        // `skip=<hash>,...`: optional live override (test builds). When the
+                        // key is absent, LARP_SKIP_PIPELINES remains in effect; only clear an
+                        // override this file set earlier.
+                        let skip = live_skip_line(&text);
+                        if skip.is_some() || live_skip_was_set {
+                            crate::pipeline::set_live_skips(skip.unwrap_or(""));
+                            live_skip_was_set = skip.is_some();
+                        }
                         for line in text.lines() {
                             let Some((key, value)) = line.split_once('=') else { continue };
                             let value = value.trim();
@@ -2233,6 +2247,19 @@ mod tests {
     fn root_constants_match_the_shader() {
         assert!(SOURCE.contains(&format!("num32BitConstants={WORDS}")));
         assert_eq!((SCENE, PROBE_SLOT), (WORDS - 2, WORDS - 1));
+    }
+
+    #[test]
+    fn live_skip_line_is_optional_and_explicit_when_present() {
+        let file = "ambient=6\nneutral=2\nscene=6\n";
+        assert_eq!(live_skip_line(file), None);
+        let file = "ambient=6\nskip = f22a76fcb967ee59,b58eb3ca6ee46427\n";
+        assert_eq!(
+            live_skip_line(file),
+            Some("f22a76fcb967ee59,b58eb3ca6ee46427")
+        );
+        // An empty explicit key clears the live override; an absent key does not.
+        assert_eq!(live_skip_line("ambient=6\nskip=\n"), Some(""));
     }
 
     /// Off (`scene` 0) the level is as before; on, it is never above the

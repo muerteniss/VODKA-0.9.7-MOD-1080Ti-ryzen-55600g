@@ -1,7 +1,7 @@
 @echo off
 setlocal
 rem ---------------------------------------------------------------
-rem  Pascal (GTX 10) launcher for this package (v0.9.14.01-MOD).
+rem  Pascal (GTX 10) launcher for this package (v0.9.16.01-MOD).
 rem
 rem  First time:  Run-Pascal.cmd "F:\Games\YourGameFolder"
 rem  After that:  Run-Pascal.cmd            (the folder is remembered)
@@ -80,6 +80,8 @@ rem --- intro -------------------------------------------------------
 set "LARP_SKIP_INTRO=1"
 
 rem --- CPU 6C/12T (Ryzen 5 5600G) & VRAM GTX 1080 Ti ---------------
+set "LARP_PLACEMENT=fast"
+set "LARP_SUBRENDER_WORKERS=2"
 set "LARP_HEAP_PASS_HELPERS=2"
 set "LARP_IN_WORLD_PIPELINE_WORKERS=2"
 set "LARP_THIN_PRIORITY=normal"

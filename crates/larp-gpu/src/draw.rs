@@ -9983,7 +9983,8 @@ impl State {
             let from_before = from_before
                 && count == built.count
                 && built.entries.len() == built.before.len()
-                && built.entries.iter().zip(&built.before).all(|(e, old)| (e ^ old) & SHAPE == 0);
+                && built.entries.iter().zip(&built.before).all(|(e, old)| (e ^ old) & SHAPE == 0)
+                && built.sized_for(count);
             if !from_before {
                 built.words.clear();
                 built.words.resize(count.max(1) as usize, host.title_null());
@@ -11101,7 +11102,7 @@ impl State {
             let from = v.address + u64::from(first) * stride;
             if v.address == 0
                 || stride == 0
-                || u64::from(first + count) * stride > u64::from(v.size)
+                || !vertices_fit(first, count, stride, u64::from(v.size))
                 || crate::shadow::find(from, rects * 3 * stride).is_none()
             {
                 once!(slot, "rectangles: vertices outside their buffer, not drawn");
@@ -11888,6 +11889,15 @@ fn bytes_word_from_record(
 /// A list's entry (its index and class) with what a walk found: what its
 /// word is ([`Own`]), whether its work is owed again ([`OWED`]) and how long
 /// the work done stands ([`Lasts`]).
+/// Whether the list of the fill before, with `records` records, `words`
+/// words and `at` places, can be built on for a table of `count` slots and
+/// `entries` entries: a record for each entry, and words and places sized as
+/// a whole build sizes them. A list short of any of them is built whole; the
+/// carry would index past its end.
+fn before_sized_for(count: u32, entries: usize, records: usize, words: usize, at: usize) -> bool {
+    records == entries && words == count.max(1) as usize && at == words
+}
+
 fn walked(entry: u32, found: &Entry) -> u32 {
     entry & !(7 << OWN_SHIFT | OWED | 3 << LASTS_SHIFT)
         | (found.own as u32) << OWN_SHIFT
@@ -11896,6 +11906,12 @@ fn walked(entry: u32, found: &Entry) -> u32 {
 }
 
 impl Built {
+    /// Whether this list can be built on for the next fill of `count` slots
+    /// ([`before_sized_for`] on its own lengths).
+    fn sized_for(&self, count: u32) -> bool {
+        before_sized_for(count, self.entries.len(), self.records.len(), self.words.len(), self.at.len())
+    }
+
     #[inline]
     fn ready_for(&self, reads: Reads<'_>) -> bool {
         self.owed == 0
@@ -12546,9 +12562,67 @@ pub(crate) fn depth_bounds(list: &HostList, min: f32, max: f32) {
     }
 }
 
+/// Whether vertices `first..first + count` at `stride` bytes each lie in a
+/// buffer of `size` bytes. The sum is taken in u64: in u32 it wraps (release
+/// builds do not check), and a huge range passed for a few bytes.
+fn vertices_fit(first: u32, count: u32, stride: u64, size: u64) -> bool {
+    (u64::from(first) + u64::from(count)).checked_mul(stride).is_some_and(|end| end <= size)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rectangles_refuse_a_vertex_range_whose_u32_sum_wraps() {
+        let (first, count, stride, size) = (0xffff_fff0u32, 0x20u32, 4u64, 4096u64);
+        // The u32 sum wraps to 16 vertices, 64 bytes: inside the buffer.
+        assert_eq!(u64::from(first.wrapping_add(count)) * stride, 64);
+        assert!(!vertices_fit(first, count, stride, size));
+        assert!(vertices_fit(100, 300, 16, 6400));
+        assert!(!vertices_fit(100, 301, 16, 6400));
+        assert!(!vertices_fit(u32::MAX, u32::MAX, u64::MAX, u64::MAX));
+    }
+
+    #[test]
+    fn a_list_before_short_of_a_record_word_or_place_is_built_whole() {
+        assert!(before_sized_for(4, 3, 3, 4, 4));
+        assert!(before_sized_for(0, 0, 0, 1, 1), "an empty table has one word");
+        assert!(!before_sized_for(4, 3, 2, 4, 4), "a record short");
+        assert!(!before_sized_for(4, 3, 0, 4, 4), "no records");
+        assert!(!before_sized_for(5, 3, 3, 4, 4), "words for another count");
+        assert!(!before_sized_for(4, 3, 3, 4, 3), "a place short");
+    }
+
+    /// A list built whole, as a fill that cannot carry builds it (sized as the
+    /// non-carry branch of the table fill sizes it, every entry written by
+    /// `write_entry`, the transient layout's records copied in after the
+    /// walk), is sized for the carry at the next fill of the same table: valid
+    /// lists never fall back to a whole build because of the size check.
+    #[test]
+    fn a_list_built_whole_is_sized_for_the_carry_at_the_next_fill() {
+        for (count, len) in [(256u32, 32u32), (32, 32), (65, 3), (1, 1), (64, 1), (255, 31), (0, 0)] {
+            let mut b = Built::default();
+            b.entries = (0..len).map(|i| count - 1 - i * (count / len)).collect();
+            // The non-carry branch's sizing, as in the table fill.
+            b.words.clear();
+            b.words.resize(count.max(1) as usize, 99);
+            b.at.clear();
+            b.at.resize(b.words.len(), 0);
+            b.records.clear();
+            for i in 0..len as usize {
+                let entry = Entry { word: 7 + i as u32, owed: false, lasts: Lasts::List, own: Own::Place };
+                b.write_entry(i, 0, [0; 4], &entry);
+            }
+            let snapshot = vec![[1u64; 4]; len as usize];
+            b.records.extend_from_slice(&snapshot[..b.entries.len()]);
+            assert!(b.sized_for(count), "count {count}, {len} entries");
+            // (An empty table and a one-slot table both have one word.)
+            if count > 0 {
+                assert!(!b.sized_for(count + 1), "count {count}: another count still builds whole");
+            }
+        }
+    }
 
     #[test]
     fn promoted_texture_write_refreshes_only_texture_readiness_and_keeps_both_slots() {

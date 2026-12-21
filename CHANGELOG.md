@@ -1,3 +1,23 @@
+## 0.9.16 - upstream GPU/HLE hardening ports
+
+- Merged ten upstream hardening/correctness ports from `skuza-oss/vodka` (v0.9.0-rc.1 line), each with its unit tests; full credits are in the individual merge commits:
+  - #140 split barrier halves preserved when the barrier merge pass is off (upstream #4719, @manustik)
+  - #141 saturating sparse buffer range arithmetic (upstream #4762, @notgoodatstocks)
+  - #142 remove a reallocated big block's entry before the inner realloc frees it (upstream #4763, @notgoodatstocks)
+  - #143 unmap earlier joined runs when a page mapping fails part-way (upstream #4871, @notgoodatstocks)
+  - #144 keep the pad icon when a remapped key sprite is missing (upstream #4704, @rdj415)
+  - #145 preserve legacy zero guards across constant-scaled reciprocals (upstream #4715, @yadavsachinX)
+  - #146 sum rectangle vertex ranges in u64 before the bounds check (upstream #4760, @notgoodatstocks)
+  - #147 guard descriptor table carry against an under-sized list (upstream #4761, @notgoodatstocks)
+  - #148 read a 48-bit DRED page fault address sign-extended (upstream #4764, @notgoodatstocks)
+  - #149 keep the warm pipeline manifest across runtime-only switches (upstream #4759, @notgoodatstocks)
+- No intended visual or performance change versus 0.9.15. Unit tests: `larp-gpu` 1124 passed (plus diagnostics realloc tests 2 passed), `larp-hle` joined-mapping 7 passed, `larp-game` prompts 32 passed, `larp-shader` optimizer 38 passed.
+- Live GTX 1080 Ti validation result is recorded in the v0.9.16 release notes.
+## 0.9.15 - ambient-live `skip=` logging fix, benchmark docs
+
+- **`ambient-live.txt` no longer reports or touches the live skip override when it has no `skip=` line (#130).** With the shipped `ambient-live.txt` (no `skip=` key), the watcher called the live skip setter with an empty value and logged `pipelines skipped live (skip= in LARP_AMBIENT_LIVE): updated n=0`, which looked like `LARP_SKIP_PIPELINES` was being cleared. The environment list (`LARP_SKIP_PIPELINES` / `LARP_LEAVE_OUT`) was and remains parsed separately; now the watcher only updates the live list when `skip=` is explicitly present, and clears it only if the file previously set one. Test: `live_skip_line_is_optional_and_explicit_when_present`; `cargo test -p larp-gpu --lib ambient::tests` 9 passed.
+- **Per-frame logging docs:** `scripts/bench.ps1` and the benchmark notes now say `LARP_HITCH_MS=1` for per-frame capture; the runtime treats `0` as disabling per-frame hitch lines. No rendering/runtime behavior change beyond the skip-log fix.
+- Live validation on PascalVODKA 0.9.15: GTX 1080 Ti / 0.9.14 baseline remains the comparison point; no shader, pipeline or frame-time changes in this release.
 ## 0.9.14 - fix: F10 lighting presets work with the neutral fill active
 
 - **F10 lighting presets were ignored while the `neutral=` fill was active (issues #125, regression from 0.9.12's neutral resolve fix).** The neutral fill replaces the diffuse resolve early in `draw.rs` and only reads `neutral=` plus `scene=`, so choosing **Night / contrast** or **Day / indoor** in F10 changed the ambient/night pair underneath but never reached the resolve. `ambient::neutral_level()` now yields no neutral pass when an explicit preset is selected (1 or 2); the presets use the normal ambient estimate/night-floor path and visibly change lighting. Selecting **file** (or leaving the default) keeps the validated neutral fill from `ambient-live.txt`, and the file values remain intact when switching back.

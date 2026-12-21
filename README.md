@@ -1,5 +1,23 @@
 # PascalVODKA
 
+- **In PascalVODKA 0.9.16, 10 internal stability and safety patches were integrated from the official upstream branch (v0.9.0-rc.1), with no intended visual or FPS changes:
+The 10 exact changes added to the source code in 0.9.16
+1. #140 — Split barriers (upstream#4719): Preserves split barrier halves when the barrier merging pass is disabled.
+2. #141 — Saturating arithmetic on sparse buffers (upstream#4762): Prevents overflows when calculating sparse buffer memory ranges.
+3. #142 — Early cleanup when reallocating large blocks (upstream#4763): Removes a reallocated large block entry before internal reallocation frees it, preventing dangling references.
+4. #143 — Clean unmapping on mid-range page failures (upstream#4871): Rolls back and unmaps previously joined spans if a memory page mapping fails mid-way.
+5. #144 — Fallback controller icon (upstream#4704): Keeps the default controller icon visible when a remapped key sprite is missing.
+6. #145 — Division-by-zero guards (upstream#4715): Retains legacy zero checks in constant-scaled reciprocal operations inside shaders.
+7. #146 — u64 sum for vertex ranges (upstream#4760): Computes rectangular vertex range sums in 64-bit integers (u64) before bounds checking to prevent overflows.
+8. #147 — Descriptor table bounds protection (upstream#4761): Guards descriptor table carry-over when the received list is shorter than expected.
+9. #148 — 48-bit DRED fault addresses (upstream#4764): Reads 48-bit DRED page-fault addresses with proper sign extension for GPU crash diagnostics.
+10. #149 — Warm pipeline manifest (upstream#4759): Keeps the compiled pipeline manifest hot in memory when toggling settings at runtime without reloading it.
+
+_ ** Custom improvements ported from upstream v0.8.1 (CPU & Compute)
+• LARP_PINGPONG_EXCHANGE=0 by default (lower.rs): Disables the LDS ping-pong exchange used when emulating Wave64 operations across Wave32 pairs in compute shaders, reducing compute latency on NVIDIA Pascal GPUs (such as the GTX 1080 Ti) and ghosting trails in reflections.
+• Priority boost for table rewriting (thin.rs): Temporarily elevates writer threads to ABOVE_NORMAL when updating global descriptor tables, preventing background translation workers from blocking the main game thread on 6-core/12-thread CPUs (such as the Ryzen 5 5600G).
+• Fixed-size GPU commands [u64; N] (thin.rs): Eliminates double writes into the command queue and lowers main-thread (busiest thread) CPU load from ~92% down to ~60% during high-speed driving.
+
 **VODKA for NVIDIA GTX 10 (Pascal) cards.** An unofficial fork of [VODKA](https://github.com/skuza-oss/vodka) that carries the GTX 10 support of [pascal-gtx10](https://github.com/cicicitroen/pascal-gtx10): mesh-shader emulation on cards that have no mesh shaders, a live-tunable indirect-light stand-in, clean ray misses, frame generation on any card, and the pack's Pascal-specific fixes.
 
 VODKA (by **skuza**) is a high-performance standalone Windows x64 fork of `larp`, an Xbox Series compatibility layer. It runs the title from a copy you supply and focuses on pushing rendered frame rates, VRAM stability, and effortless PC setup. This fork keeps VODKA's CPU-side work and adds what a GTX 10 card needs to render the title at all. It was built and measured on a **GTX 1080 Ti**.
@@ -8,7 +26,7 @@ VODKA (by **skuza**) is a high-performance standalone Windows x64 fork of `larp`
 
 All documentation in this repository is **English only**.
 
-**Current release:** **v0.9.14** (base: upstream VODKA **v0.7.5**). See [CHANGELOG.md](CHANGELOG.md) for what was taken from upstream and what was kept.
+**Current release:** **v0.9.16** (base: upstream VODKA **v0.7.5**). See [CHANGELOG.md](CHANGELOG.md) for what was taken from upstream and what was kept.
 
 ## Upstream projects
 

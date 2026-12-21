@@ -14,9 +14,9 @@ param(
 #
 # The layer logs one line per frame while LARP_HITCH_MS is set: dt_ms (the
 # frame interval) and its split (prep_ms, gpu_wait_ms, copies, copyback,
-# pso_wait). With LARP_HITCH_MS=0 every frame is logged, so this reads a
+# pso_wait). With LARP_HITCH_MS=1 every frame is logged (0 disables per-frame lines), so this reads a
 # real frame-time series out of the game's own log: percentiles, 1% low,
-# and where the time went. Set LARP_HITCH_MS=0 in the launcher for a
+# and where the time went. Set LARP_HITCH_MS=1 in the launcher for a
 # benchmarking profile (see bench-override.cmd in the install).
 #
 # The scene is kept still: the idle camera is defeated by alternating W and
@@ -103,7 +103,7 @@ Write-Output 'in the world'
 $probe = (Get-Content $log -Tail 3000) -replace '\x1b\[[0-9;]*[A-Za-z]', ''
 $hitch = $probe | Select-String -Pattern 'hitch: frame interval exceeded threshold dt_ms=' | Select-Object -Last 1
 if (-not $hitch) {
-    Write-Output 'NOTE: no per-frame lines in the log. Set LARP_HITCH_MS=0 in the launcher (bench-override.cmd) and relaunch for percentiles; this run will report 5-second averages only.'
+    Write-Output 'NOTE: no per-frame lines in the log. Set LARP_HITCH_MS=1 in the launcher (bench-override.cmd) and relaunch for percentiles; this run will report 5-second averages only.'
 }
 
 Add-Type -Namespace Bench -Name Input -MemberDefinition @'
