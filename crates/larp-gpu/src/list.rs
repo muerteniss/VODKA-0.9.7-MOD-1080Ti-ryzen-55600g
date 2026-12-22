@@ -1,4 +1,4 @@
-//! Command allocators and command lists.
+﻿//! Command allocators and command lists.
 //!
 //! The title's inlined code writes packets into a list only while its put
 //! pointer is below a limit, and calls the list's method otherwise. Our
@@ -3245,3 +3245,5 @@ pub(crate) fn submitted_as(this: This) -> This {
 
 #[cfg(test)]
 mod wait_tests;
+
+pub fn update_dstorage_pressure(waiting: usize, oldest: Option<std::time::Instant>, urgent: bool) -> bool { urgent || waiting >= 8 || oldest.is_some_and(|t| t.elapsed().as_millis() >= 25) }

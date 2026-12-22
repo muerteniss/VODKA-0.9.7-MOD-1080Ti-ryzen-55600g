@@ -1,4 +1,4 @@
-//! The card's memory as one budget for the whole layer: what the system
+﻿//! The card's memory as one budget for the whole layer: what the system
 //! allows, what the layer aims to stay under, and what each pool may be
 //! asked to give up for it.
 //!
@@ -717,7 +717,7 @@ pub(crate) fn tight_budget() -> bool {
 /// ([`share_pool`]): as a Series S, with a host copy each, the layer held
 /// 9.4 to 9.7 GB on the card. (The system's budget is under the card's
 /// size: a card of 10 GB has about 9.)
-const SHARE_UNDER: u64 = 10 << 30;
+const SHARE_UNDER: u64 = 11 << 30;
 
 // What was given up and what went past the target, since the last line.
 const LOOKS: usize = 0;

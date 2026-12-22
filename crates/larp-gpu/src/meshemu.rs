@@ -1,4 +1,4 @@
-//! Cards without mesh shaders (GTX 10 / Pascal, GTX 9 / Maxwell, Volta):
+﻿//! Cards without mesh shaders (GTX 10 / Pascal, GTX 9 / Maxwell, Volta):
 //! the mesh shader patch's `d3d12.dll` beside `larp.exe`.
 //!
 //! The title draws its world with mesh shaders. A card without them has
@@ -177,7 +177,7 @@ pub(crate) static DRAWN: AtomicU64 = AtomicU64::new(0);
 pub(crate) static PASSES: AtomicU64 = AtomicU64::new(0);
 
 /// The jobs of one pass.
-const JOBS: u32 = 256;
+const JOBS: u32 = 512;
 /// The bytes of its table in upload memory: the count, 12 bytes of
 /// nothing, then 16 a job.
 const TABLE: u64 = 16 + 16 * JOBS as u64;

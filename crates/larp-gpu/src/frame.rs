@@ -1,4 +1,4 @@
-//! Frame pacing: the title sets a frame interval and waits for each frame
+﻿//! Frame pacing: the title sets a frame interval and waits for each frame
 //! to begin. Ours is a clock started by the first interval set, ticking
 //! once per interval; the token is the frame number. Each event kind
 //! (origin, vblank, flip) happens once per tick, so two waits for the same
@@ -16,7 +16,9 @@ use std::time::{Duration, Instant};
 
 use crate::object::{HRESULT, S_FALSE, S_OK, This};
 
+mod framepace;
 pub mod mip_limits;
+static PACER: Mutex<Option<framepace::Pacer>> = Mutex::new(None);
 
 /// What a wait returns when its time is up first.
 const TIMEOUT: HRESULT = S_FALSE;
@@ -27,7 +29,7 @@ const ORIGIN: u32 = 0;
 const TOKEN_ON_TIMEOUT: u32 = 2;
 const SIXTIETH: Duration = Duration::from_micros(16_667);
 /// Final spin-wait margin before a frame-wait deadline (`1.5 ms`), absorbing
-/// Windows `sleep()` timer overshoot (~0.5–1.5 ms) for smooth 30/40/60 FPS cap
+/// Windows `sleep()` timer overshoot (~0.5â€“1.5 ms) for smooth 30/40/60 FPS cap
 /// frame pacing.
 const SPIN_MARGIN: Duration = Duration::from_micros(1500);
 
@@ -251,6 +253,7 @@ pub(crate) extern "system" fn wait(
     let origin = kind == ORIGIN;
     let (mut tick, mut wait) = next_tick(kind);
     let limit = Duration::from_millis(u64::from(timeout_ms));
+    if kind == 2 && limit >= wait && framepace::enabled() && crate::dlssfg::generated_each() == 0 && !crate::xefg::presents() { let mut p = PACER.lock().unwrap_or_else(|e| e.into_inner()); let iv = clock_interval().as_micros().min(u128::from(u32::MAX)) as u32; if let Some(hold) = p.get_or_insert_with(Default::default).arrived(Instant::now(), iv) { wait = wait.max(hold.min(limit)); } }
     // A poll: its time is up before the clock's next tick can come.
     let poll = limit < clock_interval();
     let _timed = crate::framewaits::call(if poll {
@@ -274,6 +277,7 @@ pub(crate) extern "system" fn wait(
     let wait_us = wait.min(limit).as_micros() as u64;
     crate::framewaits::slept(wait_us);
     crate::host::note_hitch_us(crate::host::HITCH_FRAME_WAIT, wait_us);
+    if kind == 2 && wait <= limit && framepace::enabled() && crate::dlssfg::generated_each() == 0 && !crate::xefg::presents() { if let Some(pacer) = PACER.lock().unwrap_or_else(|e| e.into_inner()).as_mut() { pacer.released(Instant::now()); } }
     let hr = if wait > limit {
         sleep_then_spin(limit);
         TIMEOUT
