@@ -1,4 +1,4 @@
-ambient=1.2
+ambient=3
 neutral=0
 once=1
 chroma=1
