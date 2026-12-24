@@ -1,0 +1,17 @@
+ambient=1.2
+neutral=0
+once=1
+chroma=1
+raymiss=1
+specular=0
+replaced=0
+self=0.4
+hue=1.6
+calm=0.7
+knee=2.0
+evsoft=0.55
+most=5
+night=0.15
+preset_day=1.2,0.15
+preset_night=0.8,0.01
+scene=6
