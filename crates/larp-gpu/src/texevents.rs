@@ -1,4 +1,4 @@
-//! Textures driven by the title's events: placed views, and texture
+﻿//! Textures driven by the title's events: placed views, and texture
 //! objects the title fills. Textures the host writes hold what the host
 //! wrote (`crate::texture`), but for a lock of the title's that writes one
 //! ([`lock_written`]).
@@ -1800,7 +1800,7 @@ pub(crate) const NEVER_READ: u32 = u32::MAX;
 pub(crate) const NONE_THERE: u32 = u32::MAX - 1;
 
 /// Frames between looks at the memory of textures that lack levels.
-const WATCH_FRAMES: u64 = 8;
+const WATCH_FRAMES: u64 = 2;
 /// Textures looked at in one pass, at most.
 const WATCH_MOST: usize = 256;
 
@@ -6465,3 +6465,4 @@ mod arena_tests {
         assert!(!ahead(Some(0), SPARES - 1, true), "one is being made");
     }
 }
+
