@@ -1136,37 +1136,73 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
     {
         // SAFETY: the title passes `count` barriers.
         let barriers = unsafe { std::slice::from_raw_parts(barriers, count as usize) };
-        LEGACY.with_borrow_mut(|host| {
-            host.clear();
-            host.extend(barriers.iter().filter_map(|b| host_barrier(list, b)));
-            // Buffers have host copies, not resources the barrier can name:
-            // a barrier on one waits for every shader write before it.
-            if barriers.iter().any(|b| {
-                b.kind != 1 && !b.first.is_null() && crate::resource::buffer_bytes(b.first).is_some()
-            }) {
-                host.push(UAV_BARRIER);
-                #[cfg(feature = "diagnostics")]
-                crate::copystat::add(crate::copystat::C::WaitsForBuffers, 1);
+        let mut stack = [UAV_BARRIER; 16];
+        let mut stack_len = 0usize;
+        let mut spilled = false;
+        for b in barriers {
+            if let Some(hb) = host_barrier(list, b) {
+                if !spilled && stack_len < stack.len() {
+                    stack[stack_len] = hb;
+                    stack_len += 1;
+                } else {
+                    LEGACY.with_borrow_mut(|host| {
+                        if !spilled {
+                            host.clear();
+                            host.extend_from_slice(&stack[..stack_len]);
+                            spilled = true;
+                        }
+                        host.push(hb);
+                    });
+                }
             }
-            if !host.is_empty() {
-                list.note_gpu_work();
-                list.bump_indirect_epoch();
-                #[cfg(feature = "diagnostics")]
-                crate::barriers::other_barrier(list);
-                use windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_BARRIER;
-                const _: () = assert!(size_of::<Barrier>() == size_of::<D3D12_RESOURCE_BARRIER>());
-                // SAFETY: the same layout; borrowed resource pointers, never
-                // released through this slice.
+        }
+        if barriers.iter().any(|b| {
+            b.kind != 1 && !b.first.is_null() && crate::resource::buffer_bytes(b.first).is_some()
+        }) {
+            if !spilled && stack_len < stack.len() {
+                stack[stack_len] = UAV_BARRIER;
+                stack_len += 1;
+            } else {
+                LEGACY.with_borrow_mut(|host| {
+                    if !spilled {
+                        host.clear();
+                        host.extend_from_slice(&stack[..stack_len]);
+                        spilled = true;
+                    }
+                    host.push(UAV_BARRIER);
+                });
+            }
+            #[cfg(feature = "diagnostics")]
+            crate::copystat::add(crate::copystat::C::WaitsForBuffers, 1);
+        }
+        let has_barriers = if spilled { LEGACY.with_borrow(|h| !h.is_empty()) } else { stack_len > 0 };
+        if has_barriers {
+            list.note_gpu_work();
+            list.bump_indirect_epoch();
+            #[cfg(feature = "diagnostics")]
+            crate::barriers::other_barrier(list);
+            use windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_BARRIER;
+            const _: () = assert!(size_of::<Barrier>() == size_of::<D3D12_RESOURCE_BARRIER>());
+            if !spilled {
                 let host = unsafe {
                     std::slice::from_raw_parts(
-                        host.as_ptr().cast::<D3D12_RESOURCE_BARRIER>(),
-                        host.len(),
+                        stack.as_ptr().cast::<D3D12_RESOURCE_BARRIER>(),
+                        stack_len,
                     )
                 };
-                // SAFETY: an open list and live resources.
                 unsafe { list.list.ResourceBarrier(host) };
+            } else {
+                LEGACY.with_borrow(|host| {
+                    let host = unsafe {
+                        std::slice::from_raw_parts(
+                            host.as_ptr().cast::<D3D12_RESOURCE_BARRIER>(),
+                            host.len(),
+                        )
+                    };
+                    unsafe { list.list.ResourceBarrier(host) };
+                });
             }
-        });
+        }
     }
     0
 }
