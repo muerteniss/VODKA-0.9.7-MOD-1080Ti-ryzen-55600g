@@ -5,15 +5,6 @@ PascalVODKA is an unofficial fork of VODKA with the GTX 10 (Pascal) support of p
 
 ### Upstream commits ported ahead of the v0.8.x rebase (0.9.11)
 
-Selected `skuza-oss/vodka` commits from `v0.7.6`–`v0.8.1` (GPL-3.0-or-later; full list in [UPSTREAM.md](UPSTREAM.md#ported-upstream-commits)) were ported into 0.9.11 with their upstream credits:
-
-- **skuza-oss/vodka maintainers and contributors** — `0ed001f0`, `6c9ab454`, `aba9afc4` and the commit series.
-- **@akaydesu** — comparison-sampler mip-bias detection (#4160).
-- **@Htaie** — incomplete streamed-texture repair (#4020) and bundle-refill descriptor range preservation (#4007).
-- **@Finesse9x** — shadow refresh scratch reuse and non-SipHash shadow ranges (#4270).
-- **EmanuelErnesto** ([larp-more-better/larp-more-better#219](https://github.com/larp-more-better/larp-more-better/pull/219), `1b361fb1`, `9e8c02b8`) — plain-file reads into held mip buffers and single-slice mip zero detile.
-- **@faisalkindi** (recompdev/tequila#8, `ceca52de`) and **recompdev** (tequila `d1ddaed7`) — uncached DStorage zlib retries and indirect-clamp barrier flush.
-
 ## GTX 10 pack (source of the Pascal port)
 
 - **pascal-gtx10** — by cicicitroen and contributors (GPL-3.0): [cicicitroen/pascal-gtx10](https://github.com/cicicitroen/pascal-gtx10).
