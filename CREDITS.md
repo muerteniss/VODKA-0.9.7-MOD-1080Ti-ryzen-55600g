@@ -2,18 +2,6 @@
 
 PascalVODKA is an unofficial fork of VODKA with the GTX 10 (Pascal) support of pascal-gtx10 ported onto it. It exists because three projects publish their source under GPL-3.0. This file records the chain.
 
-## This fork
-
-- **PascalVODKA** — maintained by CheatoOfficial and contributors: [CheatoOfficial/pascalvodka](https://github.com/CheatoOfficial/pascalvodka).
-  - Ported the GTX 10 pack onto VODKA.
-  - Ported MVFG (multi-frame generation on any card, by Omnicrash; see [below](#where-mvfg-comes-from)) and `LARP_FG_TURN_RESET` (camera-turn reset).
-  - Added the Windows system D3D12 runtime selector (`LARP_AGILITY=0`), the `exposure` setting, optional full pipeline retention at startup, the MVFG HUD-less capture, `LARP_HITCH_MS` hitch logging, and `LARP_RESERVE_F5` for the Kerosene trainer.
-
-## Base fork
-
-- **VODKA** — by skuza and contributors (GPL-3.0-or-later): [skuza-oss/vodka](https://github.com/skuza-oss/vodka).
-  - The high-performance Windows x64 fork of larp that this repository builds on: its CPU-side speed work, launcher, D3D12 submission path, shader replacements, ultrawide support, controls and PC setup.
-  - VODKA's own credit list is reproduced in the [README](README.md#license-and-credits) and remains in force.
 
 ### Upstream commits ported ahead of the v0.8.x rebase (0.9.11)
 
