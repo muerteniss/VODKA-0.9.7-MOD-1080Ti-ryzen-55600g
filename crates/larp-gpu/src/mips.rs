@@ -1,4 +1,4 @@
-//! Streamed mip levels held on the card only, under handles.
+﻿//! Streamed mip levels held on the card only, under handles.
 //!
 //! The title's mip streaming kept the address of a range of its memory in a
 //! texture's memory field (+0x18) and in a job entry, read the levels' bytes
@@ -2359,6 +2359,10 @@ fn complete(
             )
         });
     }
+    // The levels it holds already, with nothing brought: no change.
+    if c.new.0 == c.new.1 && r.shown.as_ref().is_some_and(|(first, ..)| *first == c.first) {
+        return;
+    }
     // Whether it will hold every piece of its levels, and their hashes.
     let mut whole = missing == 0;
     let mut hashes = c.hashes;
@@ -2745,7 +2749,7 @@ pub(crate) fn kept_bytes() -> u64 {
 /// and only walk their heaps under memory pressure (LarpCity PR #5691).
 ///
 /// NOTE: Do NOT call `ID3D12Device1::SetResidencyPriority` on `Hosted::made()`
-/// resources — they are placed resources (`CreatePlacedResource` inside D3D12MA
+/// resources â€” they are placed resources (`CreatePlacedResource` inside D3D12MA
 /// heaps), and the D3D12 spec forbids `SetResidencyPriority` on placed resources
 /// (triggers `DXGI_ERROR_INVALID_CALL` 0x887A0001 when VRAM crosses threshold).
 pub(crate) fn submission() {
@@ -4512,3 +4516,4 @@ mod read_pool_tests {
         assert!(next.cap >= next.len);
     }
 }
+
