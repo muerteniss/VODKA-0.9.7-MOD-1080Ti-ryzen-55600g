@@ -41,7 +41,7 @@ if exist "%HERE%streamline\sl.interposer.dll" set "LARP_STREAMLINE_DIR=%HERE%str
 
 rem --- picture -----------------------------------------------------
 set "LARP_RESOLUTION=1920x1080"
-rem set "LARP_TEXTURE_DETAIL=1"
+rem rem set "LARP_TEXTURE_DETAIL=1"
 set "LARP_RAIN_FIX=1"
 set "LARP_FG_HUDLESS=1"
 set "LARP_FG_TURN_RESET=8"
@@ -57,7 +57,7 @@ set "LARP_RT_WHOLE=0"
 set "LARP_AMBIENT=0.8"
 set "LARP_AMBIENT_ASIDE=1"
 set "LARP_AMBIENT_SPECULAR=0"
-set "LARP_EXP_AMBIENT_CLEAN=1"
+set "LARP_EXP_AMBIENT_CLEAN=0"
 if exist "%HERE%ambient-live.txt" set "LARP_AMBIENT_LIVE=%HERE%ambient-live.txt"
 
 rem --- intro -------------------------------------------------------
@@ -87,3 +87,4 @@ set "LARP_HITCH_MS=70"
 if not defined VODKA_EXE set "VODKA_EXE=%HERE%vodka.exe"
 "%VODKA_EXE%" run "%GAME_EXE%" --execute --console series-s
 exit /b %ERRORLEVEL%
+
