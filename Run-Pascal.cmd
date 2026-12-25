@@ -41,7 +41,7 @@ if exist "%HERE%streamline\sl.interposer.dll" set "LARP_STREAMLINE_DIR=%HERE%str
 
 rem --- picture -----------------------------------------------------
 set "LARP_RESOLUTION=1920x1080"
-set "LARP_TEXTURE_DETAIL=1"
+rem set "LARP_TEXTURE_DETAIL=1"
 set "LARP_RAIN_FIX=1"
 set "LARP_FG_HUDLESS=1"
 set "LARP_FG_TURN_RESET=8"
