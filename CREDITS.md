@@ -1,8 +1,3 @@
-# Credits
-
-PascalVODKA is an unofficial fork of VODKA with the GTX 10 (Pascal) support of pascal-gtx10 ported onto it. It exists because three projects publish their source under GPL-3.0. This file records the chain.
-
-
 ### Upstream commits ported ahead of the v0.8.x rebase (0.9.11)
 
 ## GTX 10 pack (source of the Pascal port)
